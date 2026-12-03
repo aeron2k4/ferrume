@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 ferrume-core = { path = "../ferrume-core" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true
