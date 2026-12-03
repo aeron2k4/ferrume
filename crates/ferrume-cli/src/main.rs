@@ -1,6 +1,461 @@
 //! `ferrume-cli`: CLI của FerruME.
 //!
 //! Phụ thuộc một chiều: `cli -> các crate dưới`.
-//! Khung issue #1: chưa có lệnh nào; chỉ giữ chỗ.
+//!
+//! issue #3: `ferrume-cli classfile <FILE.class>` — đọc class file thật bằng
+//! [`ferrume_jvm::classfile::ClassFile`] và **in cấu trúc** (magic/version,
+//! constant pool, fields, methods, attributes; giữ StackMap). Không thực thi
+//! bytecode, không class loader, không kiểm tra bytecode đầy đủ.
+//!
+//! File hỏng/cắt ngắn/magic sai → in lỗi có kiểu ra stderr, thoát khác 0; không panic.
 
-fn main() {}
+use std::io::Write;
+use std::process::ExitCode;
+
+use ferrume_jvm::classfile::{
+    AttributeInfo, AttributeKind, CLASS_FILE_MAGIC, ClassFile, ClassFileError, ConstantPool,
+    CpEntry, StackMapTableFrame, VerificationType,
+};
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            let mut stderr = std::io::stderr();
+            let _ = writeln!(stderr, "ferrume-cli: {msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().collect();
+    let prog = args.first().map_or("ferrume-cli", String::as_str);
+
+    let Some(command) = args.get(1) else {
+        return Err(usage(prog));
+    };
+
+    match command.as_str() {
+        "classfile" | "class" => {
+            let path = args.get(2).ok_or_else(|| usage(prog))?;
+            classfile_command(path)
+        }
+        "-h" | "--help" | "help" => {
+            print!("{}", usage(prog));
+            Ok(())
+        }
+        other => Err(format!("unknown command '{other}'\n{}", usage(prog))),
+    }
+}
+
+fn usage(prog: &str) -> String {
+    format!("Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} help")
+}
+
+fn classfile_command(path: &str) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read '{path}': {e}"))?;
+    let class = ClassFile::parse(&bytes).map_err(|e| format_class_error(path, &e))?;
+    let mut out = std::io::stdout().lock();
+    print_class_file(&mut out, &class).map_err(|e| format!("write error: {e}"))?;
+    Ok(())
+}
+
+fn format_class_error(path: &str, e: &ClassFileError) -> String {
+    format!("'{path}': class file error: {e}")
+}
+
+fn print_class_file(out: &mut impl Write, c: &ClassFile) -> std::io::Result<()> {
+    let cp = &c.constant_pool;
+
+    writeln!(out, "class file")?;
+    writeln!(
+        out,
+        "  magic:           0x{CLASS_FILE_MAGIC:08X} (CAFEBABE)"
+    )?;
+    writeln!(out, "  minor_version:   {}", c.minor_version)?;
+    writeln!(out, "  major_version:   {}", c.major_version)?;
+    writeln!(
+        out,
+        "  access_flags:    0x{:04X}{}",
+        c.access_flags.bits(),
+        class_flag_str(c)
+    )?;
+
+    let this_name = c
+        .this_class_name()
+        .map_or_else(|_| "<?>".into(), |s| s.to_string());
+    writeln!(out, "  this_class:      #{} ({this_name})", c.this_class)?;
+    match (c.super_class, c.super_class_name()) {
+        (Some(idx), Ok(Some(name))) => writeln!(out, "  super_class:     #{idx} ({name})")?,
+        (Some(idx), _) => writeln!(out, "  super_class:     #{idx}")?,
+        (None, _) => writeln!(out, "  super_class:     <none>")?,
+    }
+
+    writeln!(out, "  interfaces_count: {}", c.interfaces.len())?;
+    for &idx in &c.interfaces {
+        let name = cp
+            .class_name(idx)
+            .map_or_else(|_| "<?>".into(), |s| s.to_string());
+        writeln!(out, "    interface #{idx} ({name})")?;
+    }
+
+    // ---- constant pool ----
+    writeln!(out, "constant_pool_count: {}", cp.len())?;
+    for (index, entry) in cp.iter() {
+        if index == 0 || matches!(entry, CpEntry::Empty) {
+            continue; // slot rỗng không in
+        }
+        writeln!(out, "  #{index} = {}", render_cp_entry(index, entry, cp))?;
+    }
+
+    // ---- fields ----
+    writeln!(out, "fields_count: {}", c.fields.len())?;
+    for (i, f) in c.fields.iter().enumerate() {
+        let name = f.name(cp).map_or_else(|_| "<?>".into(), |s| s.to_string());
+        let desc = f
+            .descriptor(cp)
+            .map_or_else(|_| "<?>".into(), |s| s.to_string());
+        writeln!(
+            out,
+            "  field[{i}] 0x{:04X} {name} {desc}  (name_index=#{}, descriptor_index=#{})",
+            f.access_flags.bits(),
+            f.name_index,
+            f.descriptor_index
+        )?;
+        print_attributes(out, &f.attributes, cp, "    ")?;
+    }
+
+    // ---- methods ----
+    writeln!(out, "methods_count: {}", c.methods.len())?;
+    for (i, m) in c.methods.iter().enumerate() {
+        let name = m.name(cp).map_or_else(|_| "<?>".into(), |s| s.to_string());
+        let desc = m
+            .descriptor(cp)
+            .map_or_else(|_| "<?>".into(), |s| s.to_string());
+        writeln!(
+            out,
+            "  method[{i}] 0x{:04X} {name} {desc}  (name_index=#{}, descriptor_index=#{})",
+            m.access_flags.bits(),
+            m.name_index,
+            m.descriptor_index
+        )?;
+        print_attributes(out, &m.attributes, cp, "    ")?;
+    }
+
+    // ---- class attributes ----
+    writeln!(out, "attributes_count: {}", c.attributes.len())?;
+    print_attributes(out, &c.attributes, cp, "  ")?;
+    Ok(())
+}
+
+fn class_flag_str(c: &ClassFile) -> String {
+    let mut s = String::new();
+    let f = c.access_flags;
+    let mut push = |name: &str, on: bool| {
+        if on {
+            if !s.is_empty() {
+                s.push(' ');
+            }
+            s.push_str(name);
+        }
+    };
+    push("ACC_PUBLIC", f.is_public());
+    push("ACC_FINAL", f.is_final());
+    push("ACC_SUPER", f.is_super());
+    push("ACC_INTERFACE", f.is_interface());
+    push("ACC_ABSTRACT", f.is_abstract());
+    push("ACC_SYNTHETIC", f.is_synthetic());
+    push("ACC_ANNOTATION", f.is_annotation());
+    push("ACC_ENUM", f.is_enum());
+    if s.is_empty() { s } else { format!(" [{s}]") }
+}
+
+fn render_cp_entry(index: usize, entry: &CpEntry, cp: &ConstantPool) -> String {
+    let _ = (index, cp);
+    match entry {
+        CpEntry::Empty => "<empty>".to_string(),
+        CpEntry::Utf8(s) => format!("CONSTANT_Utf8 \"{}\"", escape(s.as_str())),
+        CpEntry::Integer(v) => format!("CONSTANT_Integer {v}"),
+        CpEntry::Float(v) => format!("CONSTANT_Float {v}"),
+        CpEntry::Long(v) => format!("CONSTANT_Long {v}"),
+        CpEntry::Double(v) => format!("CONSTANT_Double {v}"),
+        CpEntry::Class { name_index } => {
+            let name = cp
+                .utf8(*name_index)
+                .map_or_else(|_| "<?>".into(), |s| s.to_string());
+            format!("CONSTANT_Class name_index=#{name_index} ({name})")
+        }
+        CpEntry::String { string_index } => {
+            let raw = cp
+                .utf8(*string_index)
+                .map_or_else(|_| "<?>".into(), |s| s.to_string());
+            format!(
+                "CONSTANT_String string_index=#{string_index} (value=\"{}\")",
+                escape(&raw)
+            )
+        }
+        CpEntry::Fieldref {
+            class_index,
+            name_and_type_index,
+        } => render_ref("CONSTANT_Fieldref", *class_index, *name_and_type_index, cp),
+        CpEntry::Methodref {
+            class_index,
+            name_and_type_index,
+        } => render_ref("CONSTANT_Methodref", *class_index, *name_and_type_index, cp),
+        CpEntry::InterfaceMethodref {
+            class_index,
+            name_and_type_index,
+        } => render_ref(
+            "CONSTANT_InterfaceMethodref",
+            *class_index,
+            *name_and_type_index,
+            cp,
+        ),
+        CpEntry::NameAndType {
+            name_index,
+            descriptor_index,
+        } => {
+            let name = cp
+                .utf8(*name_index)
+                .map_or_else(|_| "<?>".into(), |s| s.to_string());
+            let desc = cp
+                .utf8(*descriptor_index)
+                .map_or_else(|_| "<?>".into(), |s| s.to_string());
+            format!(
+                "CONSTANT_NameAndType name_index=#{name_index} ({name}) descriptor_index=#{descriptor_index} ({desc})"
+            )
+        }
+        CpEntry::MethodHandle {
+            reference_kind,
+            reference_index,
+        } => format!(
+            "CONSTANT_MethodHandle reference_kind={reference_kind} reference_index=#{reference_index}"
+        ),
+        CpEntry::MethodType { descriptor_index } => {
+            let desc = cp
+                .utf8(*descriptor_index)
+                .map_or_else(|_| "<?>".into(), |s| s.to_string());
+            format!("CONSTANT_MethodType descriptor_index=#{descriptor_index} ({desc})")
+        }
+        CpEntry::Dynamic {
+            bootstrap_method_attr_index,
+            name_and_type_index,
+        } => format!(
+            "CONSTANT_Dynamic bootstrap_method_attr_index=#{bootstrap_method_attr_index} name_and_type_index=#{name_and_type_index}"
+        ),
+        CpEntry::InvokeDynamic {
+            bootstrap_method_attr_index,
+            name_and_type_index,
+        } => format!(
+            "CONSTANT_InvokeDynamic bootstrap_method_attr_index=#{bootstrap_method_attr_index} name_and_type_index=#{name_and_type_index}"
+        ),
+        CpEntry::Module { name_index } => format!("CONSTANT_Module name_index=#{name_index}"),
+        CpEntry::Package { name_index } => format!("CONSTANT_Package name_index=#{name_index}"),
+    }
+}
+
+fn render_ref(kind: &str, class_index: u16, name_and_type_index: u16, cp: &ConstantPool) -> String {
+    let class = cp
+        .class_name(class_index)
+        .map_or_else(|_| "<?>".into(), |s| s.to_string());
+    let (name, desc) = cp
+        .name_and_type(name_and_type_index)
+        .map(|nt| (nt.name.to_string(), nt.descriptor.to_string()))
+        .unwrap_or_else(|_| ("<?>".into(), "<?>".into()));
+    format!(
+        "{kind} class_index=#{class_index} ({class}) name_and_type_index=#{name_and_type_index} ({name} {desc})"
+    )
+}
+
+fn print_attributes(
+    out: &mut impl Write,
+    attrs: &[AttributeInfo],
+    cp: &ConstantPool,
+    indent: &str,
+) -> std::io::Result<()> {
+    for a in attrs {
+        writeln!(
+            out,
+            "{indent}attribute {} (name_index=#{}, length={})",
+            a.name,
+            a.name_index,
+            a.raw.len()
+        )?;
+        match &a.kind {
+            AttributeKind::Code(code) => {
+                writeln!(
+                    out,
+                    "{indent}  max_stack={} max_locals={}",
+                    code.max_stack, code.max_locals
+                )?;
+                writeln!(
+                    out,
+                    "{indent}  code_length={} (bytecode raw, not verified/executed)",
+                    code.code.len()
+                )?;
+                writeln!(
+                    out,
+                    "{indent}  exception_table_length={}",
+                    code.exception_table.len()
+                )?;
+                for h in &code.exception_table {
+                    let catch = if h.catch_type == 0 {
+                        "<any>".to_string()
+                    } else {
+                        cp.class_name(h.catch_type)
+                            .map_or_else(|_| "<?>".into(), |s| s.to_string())
+                    };
+                    writeln!(
+                        out,
+                        "{indent}    exception start_pc={} end_pc={} handler_pc={} catch_type={} ({catch})",
+                        h.start_pc, h.end_pc, h.handler_pc, h.catch_type
+                    )?;
+                }
+                // giữ StackMap
+                if let Some(sm) = code.stack_map() {
+                    writeln!(
+                        out,
+                        "{indent}  StackMap (CLDC) entries={}",
+                        sm.entries.len()
+                    )?;
+                    for fr in &sm.entries {
+                        writeln!(
+                            out,
+                            "{indent}    offset={} locals=[{}] stack=[{}]",
+                            fr.offset,
+                            render_vts(&fr.locals, cp),
+                            render_vts(&fr.stack, cp)
+                        )?;
+                    }
+                }
+                if let Some(smt) = code.stack_map_table() {
+                    writeln!(out, "{indent}  StackMapTable entries={}", smt.entries.len())?;
+                    for fr in &smt.entries {
+                        writeln!(out, "{indent}    {}", render_smt_frame(fr, cp))?;
+                    }
+                }
+                let inner_indent = format!("{indent}  ");
+                print_attributes(out, &code.attributes, cp, &inner_indent)?;
+            }
+            AttributeKind::ConstantValue {
+                constantvalue_index,
+            } => {
+                writeln!(out, "{indent}  constantvalue_index=#{constantvalue_index}")?;
+            }
+            AttributeKind::Exceptions {
+                exception_index_table,
+            } => {
+                let names: Vec<String> = exception_index_table
+                    .iter()
+                    .map(|&i| {
+                        cp.class_name(i)
+                            .map_or_else(|_| "<?>".into(), |s| s.to_string())
+                    })
+                    .collect();
+                writeln!(out, "{indent}  exception_index_table={names:?}")?;
+            }
+            AttributeKind::StackMap(sm) => {
+                writeln!(out, "{indent}  StackMap entries={}", sm.entries.len())?;
+                for fr in &sm.entries {
+                    writeln!(
+                        out,
+                        "{indent}    offset={} locals=[{}] stack=[{}]",
+                        fr.offset,
+                        render_vts(&fr.locals, cp),
+                        render_vts(&fr.stack, cp)
+                    )?;
+                }
+            }
+            AttributeKind::StackMapTable(smt) => {
+                writeln!(out, "{indent}  StackMapTable entries={}", smt.entries.len())?;
+                for fr in &smt.entries {
+                    writeln!(out, "{indent}    {}", render_smt_frame(fr, cp))?;
+                }
+            }
+            AttributeKind::Unknown => {}
+        }
+    }
+    Ok(())
+}
+
+fn render_vts(vts: &[VerificationType], cp: &ConstantPool) -> String {
+    vts.iter()
+        .map(|vt| render_vt(vt, cp))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn render_vt(vt: &VerificationType, cp: &ConstantPool) -> String {
+    match vt {
+        VerificationType::Top => "top".into(),
+        VerificationType::Integer => "int".into(),
+        VerificationType::Float => "float".into(),
+        VerificationType::Double => "double".into(),
+        VerificationType::Long => "long".into(),
+        VerificationType::Null => "null".into(),
+        VerificationType::UninitializedThis => "uninitializedThis".into(),
+        VerificationType::Object { class_index } => {
+            let name = cp
+                .class_name(*class_index)
+                .map_or_else(|_| "<?>".into(), |s| s.to_string());
+            format!("Object({name})")
+        }
+        VerificationType::Uninitialized { offset } => format!("uninitialized({offset})"),
+    }
+}
+
+fn render_smt_frame(fr: &StackMapTableFrame, cp: &ConstantPool) -> String {
+    match fr {
+        StackMapTableFrame::Same { offset_delta } => format!("same offset_delta={offset_delta}"),
+        StackMapTableFrame::SameLocals1StackItem {
+            offset_delta,
+            stack,
+        } => {
+            format!(
+                "same_locals_1_stack_item offset_delta={offset_delta} stack=[{}]",
+                render_vt(stack, cp)
+            )
+        }
+        StackMapTableFrame::Chop {
+            offset_delta,
+            chopped,
+        } => {
+            format!("chop offset_delta={offset_delta} chopped={chopped}")
+        }
+        StackMapTableFrame::Append {
+            offset_delta,
+            locals,
+        } => {
+            format!(
+                "append offset_delta={offset_delta} locals=[{}]",
+                render_vts(locals, cp)
+            )
+        }
+        StackMapTableFrame::Full {
+            offset_delta,
+            locals,
+            stack,
+        } => format!(
+            "full offset_delta={offset_delta} locals=[{}] stack=[{}]",
+            render_vts(locals, cp),
+            render_vts(stack, cp)
+        ),
+    }
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
