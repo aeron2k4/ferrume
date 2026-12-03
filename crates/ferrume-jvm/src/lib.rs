@@ -8,6 +8,7 @@
 
 pub mod classfile;
 pub mod classloader;
+pub mod interpreter;
 
 pub use classfile::{ClassFile, ClassFileError};
 
