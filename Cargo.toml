@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ferrume-core",
+    "crates/ferrume-jvm",
+    "crates/ferrume-midp",
+    "crates/ferrume-gfx",
+    "crates/ferrume-audio",
+    "crates/ferrume-ui",
+    "crates/ferrume-cli",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+# Cấm `unsafe` toàn workspace. Chỉ tầng heap/FFI (module `heap`/`ffi`) được phép
+# override `unsafe_code = "allow"` ở crate/module đó; mọi chỗ khác vẫn cấm.
+# `deny` (không phải `forbid`) để tầng heap/FFI sau này có thể `allow` có chủ đích.
+[workspace.lints.rust]
+unsafe_code = "deny"

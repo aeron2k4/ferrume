@@ -1,0 +1,10 @@
+[package]
+name = "ferrume-gfx"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ferrume-core = { path = "../ferrume-core" }
+
+[lints]
+workspace = true
