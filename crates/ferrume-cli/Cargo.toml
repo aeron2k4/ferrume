@@ -1,0 +1,15 @@
+[package]
+name = "ferrume-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ferrume-core = { path = "../ferrume-core" }
+ferrume-jvm = { path = "../ferrume-jvm" }
+ferrume-midp = { path = "../ferrume-midp" }
+ferrume-gfx = { path = "../ferrume-gfx" }
+ferrume-audio = { path = "../ferrume-audio" }
+ferrume-ui = { path = "../ferrume-ui" }
+
+[lints]
+workspace = true

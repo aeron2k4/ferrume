@@ -1,0 +1,11 @@
+[package]
+name = "ferrume-midp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ferrume-core = { path = "../ferrume-core" }
+ferrume-jvm = { path = "../ferrume-jvm" }
+
+[lints]
+workspace = true
