@@ -76,6 +76,8 @@ pub struct Vm<'a> {
     last_frame: Option<Frame>,
     /// Single synthetic main thread until green-thread scheduler (#9).
     current_thread: Value,
+    /// `System.gc` request; GC only runs at next safe point (#8).
+    gc_requested: bool,
 }
 
 /// Kết quả một bước dispatch.
@@ -108,6 +110,7 @@ impl<'a> Vm<'a> {
             monitors: BTreeMap::new(),
             last_frame: None,
             current_thread: Value::Null,
+            gc_requested: false,
         };
         crate::classlib::register_natives(&mut vm);
         vm
@@ -152,11 +155,18 @@ impl<'a> Vm<'a> {
     }
 
     /// Điểm an toàn (giữa hai instruction, không có giá trị heap "đang bay"):
-    /// nếu heap đầy → chạy GC mark-sweep. Chỉ gọi ở đây, không trong instruction.
+    /// nếu heap đầy hoặc có yêu cầu GC (`System.gc`) → chạy GC mark-sweep.
+    /// Chỉ gọi ở đây, không trong instruction.
     pub fn safe_point(&mut self) {
-        if self.heap.live() >= self.heap.capacity() {
+        if self.gc_requested || self.heap.live() >= self.heap.capacity() {
+            self.gc_requested = false;
             self.collect_garbage();
         }
+    }
+
+    /// `System.gc` (issue #8): chỉ đánh dấu; GC chạy ở điểm an toàn kế tiếp.
+    pub fn request_gc(&mut self) {
+        self.gc_requested = true;
     }
 
     /// Chạy GC mark-sweep thế hệ đơn. **Chỉ ở điểm an toàn.** Thu root hiện tại.

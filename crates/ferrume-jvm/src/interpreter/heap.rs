@@ -342,27 +342,22 @@ impl Heap {
     }
 
     /// Mark `root` + mọi reference tiếp cận được. `marks` song song `slots`.
+    /// Iterative (worklist) để không tràn stack trên object graph sâu.
     fn mark(&self, root: ObjRef, marks: &mut [bool]) {
-        if root == OOM_REF {
-            return; // reserved, không nằm arena
-        }
-        let idx = root.0;
-        if idx >= self.slots.len() {
-            return;
-        }
-        if marks[idx] {
-            return;
-        }
-        let entry = match &self.slots[idx] {
-            Slot::Used(e) => e,
-            Slot::Free => return,
-        };
-        marks[idx] = true;
-        // Thu các reference con trước (tránh borrow lồng marks).
-        let mut children = Vec::new();
-        collect_entry_refs(entry, &mut children);
-        for child in children {
-            self.mark(child, marks);
+        let mut work = vec![root];
+        while let Some(current) = work.pop() {
+            if current == OOM_REF {
+                continue; // reserved, không nằm arena
+            }
+            let idx = current.0;
+            if idx >= self.slots.len() || marks[idx] {
+                continue;
+            }
+            let Slot::Used(entry) = &self.slots[idx] else {
+                continue;
+            };
+            marks[idx] = true;
+            collect_entry_refs(entry, &mut work);
         }
     }
 }

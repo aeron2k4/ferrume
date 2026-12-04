@@ -9,14 +9,15 @@
 //! and CLDC exception hierarchy; `java.util`: Vector, Hashtable, Stack, Random,
 //! Date, Timer (+ TimerTask/Enumeration support); `java.io`: InputStream,
 //! OutputStream, DataInputStream, DataOutputStream (+ CLDC I/O interfaces and
-//! exceptions). No MIDP LCDUI, RMS, media, networking, GC (#8) or green-thread
-//! scheduler (#9).
+//! exceptions). No MIDP LCDUI, RMS, media, networking or green-thread
+//! scheduler (#9). GC mark-sweep thế hệ đơn (#8) xem `interpreter::heap`.
 //!
 //! # VM-created exceptions (#6 -> #7)
 //! Converted to catchable Java exceptions through `Code.exception_table`:
 //! `ArithmeticException`, `ArrayIndexOutOfBoundsException`, `ArrayStoreException`,
 //! `ClassCastException`, `NegativeArraySizeException`, `NullPointerException`,
 //! `IllegalMonitorStateException`, and `athrow null` -> `NullPointerException`.
+//! Hết heap (trần arena) -> `java/lang/OutOfMemoryError` (issue #8), catchable.
 //! Still `InterpError` (not Java-catchable): unsupported opcode, no code,
 //! malformed bytecode, operand-stack underflow/overflow, constant-pool/class
 //! loading/method/field resolution, type mismatch not mapped above, security
@@ -28,11 +29,13 @@
 //! thrown by classlib methods are Java exceptions. The exact list above is
 //! authoritative in `interpreter/dispatch.rs::vm_exception`.
 //!
-//! # No-op APIs due to #8/#9
-//! `System.gc`, `Object.wait/notify/notifyAll`, `Thread.start/yield/sleep/join`
-//! retain API/signature but do not schedule threads. `Timer.schedule*` validates
+//! # No-op APIs due to #9
+//! `Object.wait/notify/notifyAll`, `Thread.start/yield/sleep/join` retain
+//! API/signature but do not schedule threads. `Timer.schedule*` validates
 //! arguments and records cancellation where applicable but does not run tasks
 //! without a scheduler. `Thread.printStackTrace` output has no backtrace.
+//! `System.gc` (issue #8) không no-op: đánh dấu; GC mark-sweep chạy ở điểm an
+//! toàn kế tiếp.
 
 pub mod io;
 pub mod lang;

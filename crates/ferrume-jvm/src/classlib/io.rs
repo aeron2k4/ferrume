@@ -7,7 +7,8 @@
 //! (`readUTF`); `DataOutputStream` writes them. `PrintStream` (`java.lang
 //! .System.out`/`err`) writes to an inner `OutputStream` when present,
 //! otherwise to process stdout. CLDC `java.io` failures are Java
-//! `IOException` subclasses, never `InterpError`. No scheduler, no GC.
+//! `IOException` subclasses, never `InterpError`. No scheduler. GC mark-sweep
+//! (#8) chạy ở điểm an toàn; hết heap ném `java/lang/OutOfMemoryError`.
 
 use std::io::Write;
 
