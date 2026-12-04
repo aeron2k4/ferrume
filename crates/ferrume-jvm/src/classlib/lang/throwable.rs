@@ -169,7 +169,7 @@ fn native_throwable_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
             string_value(vm, &message).unwrap_or_default()
         )
     };
-    Ok(alloc_string(vm, text))
+    alloc_string(vm, text)
 }
 fn native_throwable_print_stack_trace(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let text = native_throwable_to_string(vm, args)?;

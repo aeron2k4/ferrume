@@ -127,7 +127,7 @@ fn native_string_buffer_init(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
         },
         _ => (String::new(), 16),
     };
-    let value_ref = alloc_string(vm, value);
+    let value_ref = alloc_string(vm, value)?;
     set_field(vm, &this, "value", value_ref);
     set_field(vm, &this, "capacity", Value::Int(capacity as i32));
     Ok(Value::Null)
@@ -163,7 +163,7 @@ fn native_string_buffer_set_length(vm: &mut Vm<'_>, args: &[Value]) -> NativeRes
     let mut chars = sb_chars(vm, &this)?;
     let old_len = chars.len();
     chars.resize(new_len as usize, 0);
-    sb_set(vm, &this, from_java_chars(&chars));
+    sb_set(vm, &this, from_java_chars(&chars))?;
     if new_len as usize > old_len && super::super::get_int(vm, &this, "capacity") < new_len {
         set_field(vm, &this, "capacity", Value::Int(new_len));
     }
@@ -195,7 +195,7 @@ fn native_string_buffer_set_char_at(vm: &mut Vm<'_>, args: &[Value]) -> NativeRe
         ));
     }
     chars[index as usize] = int_arg(args, 2)? as u16;
-    sb_set(vm, &this, from_java_chars(&chars));
+    sb_set(vm, &this, from_java_chars(&chars))?;
     Ok(Value::Null)
 }
 
@@ -221,13 +221,13 @@ fn native_string_buffer_get_chars(vm: &mut Vm<'_>, args: &[Value]) -> NativeResu
 }
 
 fn native_string_buffer_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(vm, sb_get(vm, &receiver(args)?)?))
+    alloc_string(vm, sb_get(vm, &receiver(args)?)?)
 }
 fn native_string_buffer_reverse(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
     let mut chars = sb_chars(vm, &this)?;
     chars.reverse();
-    sb_set(vm, &this, from_java_chars(&chars));
+    sb_set(vm, &this, from_java_chars(&chars))?;
     Ok(this)
 }
 
@@ -326,7 +326,7 @@ fn native_string_buffer_delete(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult 
     }
     let end = end.min(chars.len() as i32) as usize;
     chars.drain(start as usize..end);
-    sb_set(vm, &this, from_java_chars(&chars));
+    sb_set(vm, &this, from_java_chars(&chars))?;
     Ok(this)
 }
 
@@ -342,13 +342,13 @@ fn native_string_buffer_delete_char_at(vm: &mut Vm<'_>, args: &[Value]) -> Nativ
         ));
     }
     chars.remove(index as usize);
-    sb_set(vm, &this, from_java_chars(&chars));
+    sb_set(vm, &this, from_java_chars(&chars))?;
     Ok(this)
 }
 
 fn append(vm: &mut Vm<'_>, args: &[Value], text: &str) -> NativeResult {
     let this = receiver(args)?;
-    sb_append(vm, &this, text);
+    sb_append(vm, &this, text)?;
     Ok(this)
 }
 fn insert(vm: &mut Vm<'_>, args: &[Value], offset_index: usize, text: &str) -> NativeResult {
@@ -367,9 +367,10 @@ fn string_or_null(vm: &Vm<'_>, value: Option<&Value>) -> String {
 fn sb_get(vm: &Vm<'_>, obj: &Value) -> Result<String, InterpError> {
     string_value(vm, &super::super::get_field(vm, obj, "value"))
 }
-fn sb_set(vm: &mut Vm<'_>, obj: &Value, s: String) {
-    let value = alloc_string(vm, s);
+fn sb_set(vm: &mut Vm<'_>, obj: &Value, s: String) -> Result<(), InterpError> {
+    let value = alloc_string(vm, s)?;
     set_field(vm, obj, "value", value);
+    Ok(())
 }
 fn sb_len(vm: &Vm<'_>, obj: &Value) -> Result<usize, InterpError> {
     Ok(super::super::utf16_len(&sb_get(vm, obj)?))
@@ -378,15 +379,16 @@ fn sb_chars(vm: &Vm<'_>, obj: &Value) -> Result<Vec<u16>, InterpError> {
     Ok(java_chars(&sb_get(vm, obj)?))
 }
 
-fn sb_append(vm: &mut Vm<'_>, obj: &Value, addition: &str) {
+fn sb_append(vm: &mut Vm<'_>, obj: &Value, addition: &str) -> Result<(), InterpError> {
     let mut chars = sb_chars(vm, obj).unwrap_or_default();
     let mut addition = java_chars(addition);
     chars.append(&mut addition);
-    sb_set(vm, obj, from_java_chars(&chars));
+    sb_set(vm, obj, from_java_chars(&chars))?;
     let len = chars.len() as i32;
     if super::super::get_int(vm, obj, "capacity") < len {
         set_field(vm, obj, "capacity", Value::Int(len));
     }
+    Ok(())
 }
 
 fn sb_insert(vm: &mut Vm<'_>, obj: &Value, offset: i32, addition: &str) -> Result<(), InterpError> {
@@ -401,7 +403,7 @@ fn sb_insert(vm: &mut Vm<'_>, obj: &Value, offset: i32, addition: &str) -> Resul
     result.extend_from_slice(&chars[..offset as usize]);
     result.extend_from_slice(&java_chars(addition));
     result.extend_from_slice(&chars[offset as usize..]);
-    sb_set(vm, obj, from_java_chars(&result));
+    sb_set(vm, obj, from_java_chars(&result))?;
     Ok(())
 }
 

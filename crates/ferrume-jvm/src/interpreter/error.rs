@@ -91,6 +91,9 @@ pub enum InterpError {
     Java(Value),
     /// `System.exit(int)`; không Java exception và không catch được.
     Exit(i32),
+    /// Hết heap (trần arena) — issue #8. Interpreter đổi sang
+    /// `java/lang/OutOfMemoryError` qua exception table; không sập tiến trình.
+    OutOfMemory,
     /// Lỗi số học (vd chia 0).
     Arithmetic {
         /// Mô tả.
@@ -167,6 +170,7 @@ impl fmt::Display for InterpError {
             InterpError::NullReference { pc } => write!(f, "null reference at pc {pc}"),
             InterpError::Java(value) => write!(f, "java exception: {value}"),
             InterpError::Exit(status) => write!(f, "system exit {status}"),
+            InterpError::OutOfMemory => write!(f, "out of memory"),
             InterpError::Arithmetic { message } => write!(f, "arithmetic error: {message}"),
             InterpError::ArrayIndexOutOfBounds { index, length } => {
                 write!(f, "array index {index} out of bounds for length {length}")
@@ -195,5 +199,11 @@ impl From<ClassFileError> for InterpError {
 impl From<LoaderError> for InterpError {
     fn from(e: LoaderError) -> Self {
         InterpError::Loader(e)
+    }
+}
+
+impl From<super::heap::OutOfMemory> for InterpError {
+    fn from(_: super::heap::OutOfMemory) -> Self {
+        InterpError::OutOfMemory
     }
 }

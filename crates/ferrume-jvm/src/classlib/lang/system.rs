@@ -145,7 +145,7 @@ fn native_get_property(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
         "microedition.profiles" => "MIDP-2.0",
         _ => return Ok(Value::Null),
     };
-    Ok(alloc_string(vm, value))
+    alloc_string(vm, value)
 }
 
 fn native_identity_hash_code(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {

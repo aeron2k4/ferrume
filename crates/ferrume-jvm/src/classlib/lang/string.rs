@@ -369,7 +369,7 @@ fn native_string_get_bytes(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
                 .into_iter()
                 .map(|b| Value::Int(i32::from(b as i8)))
                 .collect(),
-        ),
+        )?,
     ))
 }
 
@@ -551,16 +551,13 @@ fn native_string_substring(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     if begin < 0 || end < begin || end as usize > s.len() {
         return Err(throw_java(vm, STRING_INDEX_OUT_OF_BOUNDS, None));
     }
-    Ok(alloc_string(
-        vm,
-        from_java_chars(&s[begin as usize..end as usize]),
-    ))
+    alloc_string(vm, from_java_chars(&s[begin as usize..end as usize]))
 }
 
 fn native_string_concat(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let a = string_value(vm, &receiver(args)?)?;
     let b = super::super::string_arg(vm, args, 1)?;
-    Ok(alloc_string(vm, format!("{a}{b}")))
+    alloc_string(vm, format!("{a}{b}"))
 }
 
 fn native_string_replace(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -573,23 +570,17 @@ fn native_string_replace(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
             *c = new;
         }
     }
-    Ok(alloc_string(vm, from_java_chars(&chars)))
+    alloc_string(vm, from_java_chars(&chars))
 }
 
 fn native_string_to_lower_case(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(
-        vm,
-        string_value(vm, &receiver(args)?)?.to_lowercase(),
-    ))
+    alloc_string(vm, string_value(vm, &receiver(args)?)?.to_lowercase())
 }
 fn native_string_to_upper_case(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(
-        vm,
-        string_value(vm, &receiver(args)?)?.to_uppercase(),
-    ))
+    alloc_string(vm, string_value(vm, &receiver(args)?)?.to_uppercase())
 }
 fn native_string_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(vm, string_value(vm, &receiver(args)?)?))
+    alloc_string(vm, string_value(vm, &receiver(args)?)?)
 }
 
 fn native_string_trim(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -602,7 +593,7 @@ fn native_string_trim(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     while end > start && s[end - 1] <= 0x20 {
         end -= 1;
     }
-    Ok(alloc_string(vm, from_java_chars(&s[start..end])))
+    alloc_string(vm, from_java_chars(&s[start..end]))
 }
 
 fn native_string_to_char_array(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -611,45 +602,33 @@ fn native_string_to_char_array(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult 
         ArrayKind::Char,
         None,
         s.into_iter().map(|c| Value::Int(i32::from(c))).collect(),
-    )))
+    )?))
 }
 
 fn native_string_value_of_boolean(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(
+    alloc_string(
         vm,
         if super::super::bool_arg(args, 0) {
             "true"
         } else {
             "false"
         },
-    ))
+    )
 }
 fn native_string_value_of_char(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(
-        vm,
-        from_java_chars(&[int_arg(args, 0)? as u16]),
-    ))
+    alloc_string(vm, from_java_chars(&[int_arg(args, 0)? as u16]))
 }
 fn native_string_value_of_int(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(vm, int_arg(args, 0)?.to_string()))
+    alloc_string(vm, int_arg(args, 0)?.to_string())
 }
 fn native_string_value_of_long(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(
-        vm,
-        super::super::long_arg(args, 0)?.to_string(),
-    ))
+    alloc_string(vm, super::super::long_arg(args, 0)?.to_string())
 }
 fn native_string_value_of_float(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(
-        vm,
-        java_float_string(super::super::float_arg(args, 0)?),
-    ))
+    alloc_string(vm, java_float_string(super::super::float_arg(args, 0)?))
 }
 fn native_string_value_of_double(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(
-        vm,
-        java_double_string(super::super::double_arg(args, 0)?),
-    ))
+    alloc_string(vm, java_double_string(super::super::double_arg(args, 0)?))
 }
 
 fn native_string_value_of_char_array(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -658,7 +637,7 @@ fn native_string_value_of_char_array(vm: &mut Vm<'_>, args: &[Value]) -> NativeR
         return Err(InterpError::NullReference { pc: 0 });
     }
     match vm.heap().get(obj_ref(&data)?) {
-        Some(HeapEntry::Array(a)) => Ok(alloc_string(vm, from_java_chars(&array_ints(a)))),
+        Some(HeapEntry::Array(a)) => alloc_string(vm, from_java_chars(&array_ints(a))),
         _ => Err(InterpError::NullReference { pc: 0 }),
     }
 }
@@ -676,10 +655,10 @@ fn native_string_value_of_char_array_range(vm: &mut Vm<'_>, args: &[Value]) -> N
             if offset < 0 || count < 0 || offset as usize + count as usize > chars.len() {
                 return Err(throw_java(vm, INDEX_OUT_OF_BOUNDS, None));
             }
-            Ok(alloc_string(
+            alloc_string(
                 vm,
                 from_java_chars(&chars[offset as usize..offset as usize + count as usize]),
-            ))
+            )
         }
         _ => Err(InterpError::NullReference { pc: 0 }),
     }
@@ -687,19 +666,19 @@ fn native_string_value_of_char_array_range(vm: &mut Vm<'_>, args: &[Value]) -> N
 
 fn native_string_value_of_object(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let text = object_to_string(vm, args.first().unwrap_or(&Value::Null))?;
-    Ok(alloc_string(vm, text))
+    alloc_string(vm, text)
 }
 
 fn native_string_intern(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let s = string_value(vm, &receiver(args)?)?;
-    for (i, entry) in vm.heap().entries().iter().enumerate() {
+    for (i, entry) in vm.heap().iter_used() {
         if let HeapEntry::String(existing) = entry
-            && existing == &s
+            && *existing == s
         {
             return Ok(Value::Reference(ObjRef(i)));
         }
     }
-    Ok(alloc_string(vm, s))
+    alloc_string(vm, s)
 }
 
 pub(crate) fn array_ints(a: &crate::interpreter::heap::Array) -> Vec<u16> {

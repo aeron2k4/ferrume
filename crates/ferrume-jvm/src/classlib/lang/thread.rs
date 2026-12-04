@@ -79,7 +79,7 @@ fn native_thread_init(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
             name = super::super::string_arg(vm, args, 2)?;
         }
     }
-    let name_ref = alloc_string(vm, name);
+    let name_ref = alloc_string(vm, name)?;
     set_field(vm, &this, "name", name_ref);
     set_field(vm, &this, "priority", Value::Int(5));
     set_field(vm, &this, "target", target);
@@ -93,9 +93,9 @@ fn native_thread_current(vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
     if !matches!(vm.current_thread(), Value::Reference(_)) {
         let thread = Value::Reference(
             vm.heap_mut()
-                .alloc_object("java/lang/Thread".into(), Default::default()),
+                .alloc_object("java/lang/Thread".into(), Default::default())?,
         );
-        let name = alloc_string(vm, "main");
+        let name = alloc_string(vm, "main")?;
         set_field(vm, &thread, "name", name);
         set_field(vm, &thread, "priority", Value::Int(5));
         set_field(vm, &thread, "target", Value::Null);
@@ -114,7 +114,7 @@ fn native_thread_active_count(_vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult
 fn native_thread_get_name(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let name = get_field(vm, &receiver(args)?, "name");
     if matches!(name, Value::Null) {
-        Ok(alloc_string(vm, "Thread"))
+        alloc_string(vm, "Thread")
     } else {
         Ok(name)
     }
@@ -191,7 +191,7 @@ fn native_thread_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
         string_value(vm, &name)?
     };
     let priority = get_int(vm, &this, "priority");
-    Ok(alloc_string(vm, format!("Thread[{name},{priority}]")))
+    alloc_string(vm, format!("Thread[{name},{priority}]"))
 }
 
 fn native_thread_yield(_vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {

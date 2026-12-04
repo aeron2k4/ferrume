@@ -125,13 +125,19 @@ pub(crate) fn string_arg(vm: &Vm<'_>, args: &[Value], index: usize) -> Result<St
     string_value(vm, value)
 }
 
-pub(crate) fn alloc_string(vm: &mut Vm<'_>, s: impl Into<String>) -> Value {
-    Value::Reference(vm.heap_mut().alloc_string(s.into()))
+pub(crate) fn alloc_string(vm: &mut Vm<'_>, s: impl Into<String>) -> NativeResult {
+    Ok(Value::Reference(vm.heap_mut().alloc_string(s.into())?))
 }
 
-pub(crate) fn set_string_field(vm: &mut Vm<'_>, obj: &Value, name: &str, s: impl Into<String>) {
-    let text = alloc_string(vm, s);
+pub(crate) fn set_string_field(
+    vm: &mut Vm<'_>,
+    obj: &Value,
+    name: &str,
+    s: impl Into<String>,
+) -> Result<(), InterpError> {
+    let text = alloc_string(vm, s)?;
     set_field(vm, obj, name, text);
+    Ok(())
 }
 
 pub(crate) fn set_heap_string(vm: &mut Vm<'_>, obj: &Value, s: impl Into<String>) {
