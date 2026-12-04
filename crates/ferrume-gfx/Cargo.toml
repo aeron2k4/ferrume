@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 ferrume-core = { path = "../ferrume-core" }
+font8x8 = "0.3"
+png = "0.18"
 
 [lints]
 workspace = true
