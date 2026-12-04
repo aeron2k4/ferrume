@@ -6,6 +6,7 @@
 //! upper slot = `None`. Operand stack 1 entry/value (xem [`super::value`]).
 
 use super::value::Value;
+use crate::classfile::attribute::ExceptionHandler;
 
 /// Khóa monitor (monitor cơ bản; không threading issue #9).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +34,10 @@ pub struct Frame {
     pub operand_stack: Vec<Value>,
     /// Program counter (byte offset trong `code`).
     pub pc: usize,
+    /// pc của instruction đang thực thi (để match exception table, JVMS §4.7.3).
+    pub current_pc: usize,
+    /// `exception_table` của method (handler theo pc, issue #6).
+    pub exception_table: Vec<ExceptionHandler>,
     /// `max_stack` từ Code (kiểm tra runtime; không verifier). `0` = không giới hạn.
     pub max_stack: usize,
     /// Monitor đang giữ (synchronized method / `monitorenter` khớp frame).
@@ -58,8 +63,17 @@ impl Frame {
             locals,
             operand_stack: Vec::new(),
             pc: 0,
+            current_pc: 0,
+            exception_table: Vec::new(),
             max_stack,
             monitor: None,
         }
+    }
+
+    /// Tạo frame kèm `exception_table` từ `Code` attribute.
+    #[must_use]
+    pub fn with_exception_table(mut self, exception_table: Vec<ExceptionHandler>) -> Self {
+        self.exception_table = exception_table;
+        self
     }
 }

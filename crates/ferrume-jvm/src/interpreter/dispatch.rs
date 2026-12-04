@@ -1,6 +1,9 @@
 //! Vòng lặp dispatch opcode CLDC. Một `step` một instruction trên top frame;
 //! `execute` loop. Không đệ quy Rust. Không verifier; operand bounds checked →
 //! [`InterpError`], không panic.
+//!
+//! Issue #6: `athrow` → [`StepError::Java`] lan truyền qua exception table;
+//! lỗi VM tự sinh → [`StepError::Vm`] không catch được bằng exception table.
 
 use super::descriptor::{parse_field_type, parse_method_descriptor};
 use super::error::InterpError;
@@ -10,6 +13,39 @@ use super::opcode as op;
 use super::value::{ObjRef, Value};
 use super::{InvokeKind, Step, Vm};
 use crate::classfile::MemberRef;
+
+/// Kết quả [`Vm::push_call`].
+pub(super) enum PushOutcome {
+    /// Đã đẩy frame bytecode.
+    PushedFrame,
+    /// Native chạy xong; trả giá trị (`None` = void) cho caller đẩy.
+    Native(Option<Value>),
+}
+
+/// `message` field (convention `java.lang.Throwable`), nếu lấy được.
+fn exception_message(heap: &super::heap::Heap, o: &super::heap::Object) -> Option<String> {
+    match o.fields.get("message")? {
+        Value::Reference(r) => match heap.get(*r) {
+            Some(HeapEntry::String(s)) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Lỗi một bước dispatch (issue #6).
+enum StepError {
+    /// Lỗi VM tự sinh (không catch được bằng exception table Java, #6).
+    Vm(InterpError),
+    /// Exception Java tường minh (`athrow`); lan truyền qua exception table.
+    Java(Value),
+}
+
+impl From<InterpError> for StepError {
+    fn from(e: InterpError) -> Self {
+        StepError::Vm(e)
+    }
+}
 
 impl Vm<'_> {
     // ------------------------------------------------------------------
@@ -30,13 +66,117 @@ impl Vm<'_> {
     fn execute_inner(&mut self) -> Result<Option<Value>, InterpError> {
         let mut top_return = None;
         while !self.frames.is_empty() {
-            if let Step::Return(v) = self.step()?
-                && self.frames.is_empty()
-            {
-                top_return = v;
+            match self.step() {
+                Ok(Step::Continue) => {}
+                Ok(Step::Return(v)) => {
+                    if self.frames.is_empty() {
+                        top_return = v;
+                    }
+                }
+                // Lỗi VM tự sinh (chia 0, null, index, cast sai, ...):
+                // **KHÔNG** catch được bằng exception table Java (#6, trước
+                // classlib java.lang.* #7). Lan truyền InterpError.
+                Err(StepError::Vm(e)) => return Err(e),
+                // Exception Java (`athrow`): lan truyền qua exception table
+                // từng frame, match class hierarchy; không frame nào có handler
+                // → UncaughtException (không sập tiến trình).
+                Err(StepError::Java(exception)) => {
+                    if !self.unwind_to_handler(&exception) {
+                        return Err(self.uncaught_exception(&exception));
+                    }
+                }
             }
         }
         Ok(top_return)
+    }
+
+    /// Lan truyền exception Java (`athrow`, issue #6) qua frame arena.
+    ///
+    /// Frame hiện tại trước: match exception table (JVMS §4.7.3, order, pc
+    /// `start_pc <= pc < end_pc`, catch_type 0 = any hoặc class và subclass đã
+    /// load); handler → clear operand stack, push exception, set pc, giữ frame
+    /// và monitor. Không khớp → pop frame (release monitor), thử caller. Trả
+    /// `false` nếu hết frame không frame nào có handler.
+    fn unwind_to_handler(&mut self, exception: &Value) -> bool {
+        loop {
+            let Some(frame) = self.frames.last() else {
+                return false;
+            };
+            let pc = frame.current_pc;
+            let class_name = frame.class_name.clone();
+            if let Some(handler_pc) = self.matching_handler(&class_name, pc, exception) {
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.operand_stack.clear();
+                    frame.operand_stack.push(exception.clone());
+                    frame.pc = handler_pc;
+                }
+                return true;
+            }
+            let mut frame = self.frames.pop().expect("frames non-empty");
+            if let Some(key) = frame.monitor.take() {
+                self.release_quiet(&key);
+            }
+            self.last_frame = Some(frame);
+        }
+    }
+
+    /// Tìm handler đầu tiên khớp (order exception_table; pc `start <= pc < end`;
+    /// catch_type 0 = any; catch class + subtype qua class hierarchy class đã
+    /// load được; class catch không load được → không khớp).
+    fn matching_handler(
+        &mut self,
+        class_name: &str,
+        pc: usize,
+        exception: &Value,
+    ) -> Option<usize> {
+        let table = self.frames.last()?.exception_table.clone();
+        for h in &table {
+            if pc < usize::from(h.start_pc) || pc >= usize::from(h.end_pc) {
+                continue;
+            }
+            if h.catch_type == 0 {
+                return Some(usize::from(h.handler_pc));
+            }
+            let Ok(catch_name) = self.class_name_at(class_name, h.catch_type, pc) else {
+                continue;
+            };
+            if self.exception_matches(exception, &catch_name) {
+                return Some(usize::from(h.handler_pc));
+            }
+        }
+        None
+    }
+
+    /// `exception` instanceof `catch_name` (class hierarchy của class đã load
+    /// được; thử nạp catch class; không load được → không khớp).
+    fn exception_matches(&mut self, exception: &Value, catch_name: &str) -> bool {
+        let catch_name = super::normalize_class(catch_name);
+        // thử nạp catch class để match hierarchy (#4); không load được → no match
+        let _ = self.ensure_class(&catch_name);
+        let Value::Reference(r) = exception else {
+            return false;
+        };
+        match self.heap.get(*r) {
+            Some(HeapEntry::Object(o)) => self.is_subclass_of(&o.class_name, &catch_name),
+            Some(HeapEntry::String(_)) => self.is_subclass_of("java/lang/String", &catch_name),
+            _ => false,
+        }
+    }
+
+    /// [`InterpError::UncaughtException`] tên class + message (nếu lấy được).
+    fn uncaught_exception(&self, exception: &Value) -> InterpError {
+        let (class, message) = match exception {
+            Value::Reference(r) => match self.heap.get(*r) {
+                Some(HeapEntry::Object(o)) => {
+                    (o.class_name.clone(), exception_message(&self.heap, o))
+                }
+                Some(HeapEntry::String(s)) => ("java/lang/String".to_owned(), Some(s.clone())),
+                Some(HeapEntry::Array(_)) => ("java/lang/Object".to_owned(), None),
+                None => ("<unknown>".to_owned(), None),
+            },
+            _ => ("<non-object>".to_owned(), None),
+        };
+        InterpError::UncaughtException { class, message }
     }
 
     fn unwind_release(&mut self) {
@@ -51,7 +191,7 @@ impl Vm<'_> {
     // one instruction
     // ------------------------------------------------------------------
 
-    fn step(&mut self) -> Result<Step, InterpError> {
+    fn step(&mut self) -> Result<Step, StepError> {
         let (class_name, op_pc, op) = {
             let f = self.frames.last().ok_or_else(|| InterpError::Malformed {
                 message: "no frame".to_owned(),
@@ -64,6 +204,10 @@ impl Vm<'_> {
         };
         self.set_pc(op_pc + 1);
         let pc = op_pc;
+        // pc của instruction đang thực thi (match exception table cho caller).
+        if let Some(f) = self.frames.last_mut() {
+            f.current_pc = op_pc;
+        }
 
         match op {
             op::NOP => {}
@@ -206,7 +350,7 @@ impl Vm<'_> {
                 let v = self.array_load(arr, idx, pc)?;
                 match v {
                     Value::Int(i) => self.push(Value::Int(i))?,
-                    other => return Err(type_err("int array element", &other)),
+                    other => return Err(type_err("int array element", &other).into()),
                 }
             }
             op::LALOAD => {
@@ -302,7 +446,7 @@ impl Vm<'_> {
                 let b = self.pop_int(pc)?;
                 let a = self.pop_int(pc)?;
                 if b == 0 {
-                    return Err(arith("int division by zero"));
+                    return Err(arith("int division by zero").into());
                 }
                 self.push(Value::Int(a.wrapping_div(b)))?;
             }
@@ -310,7 +454,7 @@ impl Vm<'_> {
                 let b = self.pop_int(pc)?;
                 let a = self.pop_int(pc)?;
                 if b == 0 {
-                    return Err(arith("int remainder by zero"));
+                    return Err(arith("int remainder by zero").into());
                 }
                 self.push(Value::Int(a.wrapping_rem(b)))?;
             }
@@ -369,7 +513,7 @@ impl Vm<'_> {
                 let b = self.pop_long(pc)?;
                 let a = self.pop_long(pc)?;
                 if b == 0 {
-                    return Err(arith("long division by zero"));
+                    return Err(arith("long division by zero").into());
                 }
                 self.push(Value::Long(a.wrapping_div(b)))?;
             }
@@ -377,7 +521,7 @@ impl Vm<'_> {
                 let b = self.pop_long(pc)?;
                 let a = self.pop_long(pc)?;
                 if b == 0 {
-                    return Err(arith("long remainder by zero"));
+                    return Err(arith("long remainder by zero").into());
                 }
                 self.push(Value::Long(a.wrapping_rem(b)))?;
             }
@@ -698,7 +842,7 @@ impl Vm<'_> {
                     self.branch(pc, off)?;
                 }
             }
-            op::JSR | op::JSR_W | op::RET => return Err(unsupported(op, pc)),
+            op::JSR | op::JSR_W | op::RET => return Err(unsupported(op, pc).into()),
 
             // ---- Returns ----
             op::IRETURN => {
@@ -772,7 +916,7 @@ impl Vm<'_> {
                 let _zero = self.read_u8()?;
                 self.invoke_member(m, InvokeKind::Interface, pc)?;
             }
-            op::INVOKEDYNAMIC => return Err(unsupported(op, pc)),
+            op::INVOKEDYNAMIC => return Err(unsupported(op, pc).into()),
 
             // ---- Object / array ----
             op::NEW => {
@@ -820,7 +964,8 @@ impl Vm<'_> {
                 if !matches!(v, Value::Null) && !self.is_instance_of(&v, &target) {
                     return Err(InterpError::ClassCast {
                         message: format!("cannot cast to {target}"),
-                    });
+                    }
+                    .into());
                 }
             }
             op::INSTANCEOF => {
@@ -830,7 +975,16 @@ impl Vm<'_> {
                 let yes = self.is_instance_of(&v, &target);
                 self.push(Value::Int(i32::from(yes)))?;
             }
-            op::ATHROW => return Err(unsupported(op, pc)),
+            // ---- `athrow` (issue #6): lan truyền exception Java ----
+            op::ATHROW => {
+                let exception = self.pop_ref(pc)?;
+                // athrow với null → InterpError::NullReference, báo rõ, KHÔNG
+                // sập tiến trình, KHÔNG match exception table.
+                if matches!(exception, Value::Null) {
+                    return Err(InterpError::NullReference { pc }.into());
+                }
+                return Err(StepError::Java(exception));
+            }
 
             // ---- Monitor ----
             op::MONITORENTER => {
@@ -847,7 +1001,7 @@ impl Vm<'_> {
             // ---- wide ----
             op::WIDE => self.wide(pc)?,
 
-            other => return Err(unsupported(other, pc)),
+            other => return Err(unsupported(other, pc).into()),
         }
         Ok(Step::Continue)
     }
@@ -856,7 +1010,7 @@ impl Vm<'_> {
     // frame pop
     // ------------------------------------------------------------------
 
-    fn finish_frame(&mut self, ret: Option<Value>) -> Result<Step, InterpError> {
+    fn finish_frame(&mut self, ret: Option<Value>) -> Result<Step, StepError> {
         let mut frame = self.frames.pop().ok_or_else(|| InterpError::Malformed {
             message: "return with no frame".to_owned(),
         })?;
@@ -904,8 +1058,39 @@ impl Vm<'_> {
             args.insert(0, r);
         }
 
-        // `java/lang/Object.<init>()V` shim: classlib tối thiểu issue #4 không
-        // có `<init>`; KHÔNG native registry (#6). Không push frame.
+        match self.push_call(&named_class, &name, &descriptor, args, kind)? {
+            // push_call đã đẩy frame; native không push frame.
+            PushOutcome::PushedFrame => Ok(()),
+            // native trả giá trị → đẩy cho caller (void → không đẩy).
+            PushOutcome::Native(ret) => {
+                if let Some(v) = ret
+                    && let Some(caller) = self.frames.last_mut()
+                {
+                    caller.operand_stack.push(v);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Đẩy frame mới. `args`: `this` first cho non-static. Resolve defining
+    /// class + dynamic dispatch; locals physical 2-slot; monitor synchronized.
+    ///
+    /// **Native method registry (issue #6):** method không có `Code` / `ACC_NATIVE`
+    /// → tra registry theo `defining_class + name + descriptor` (fallback
+    /// `named_class`); native khớp → chạy đồng bộ, trả [`PushOutcome::Native`],
+    /// không push frame. Native **không được chặn VM**. Không khớp →
+    /// [`InterpError::NoCode`].
+    pub(super) fn push_call(
+        &mut self,
+        named_class: &str,
+        name: &str,
+        descriptor: &str,
+        args: Vec<Value>,
+        kind: InvokeKind,
+    ) -> Result<PushOutcome, InterpError> {
+        // `java/lang/Object.<init>()V` shim no-op issue #5 giữ nguyên; KHÔNG
+        // thay bằng native registry. Không push frame.
         if kind == InvokeKind::Special
             && name == "<init>"
             && named_class == "java/lang/Object"
@@ -914,22 +1099,9 @@ impl Vm<'_> {
                 .find_method("java/lang/Object", "<init>", "()V")
                 .is_none()
         {
-            return Ok(());
+            return Ok(PushOutcome::Native(None));
         }
 
-        self.push_call(&named_class, &name, &descriptor, args, kind)
-    }
-
-    /// Đẩy frame mới. `args`: `this` first cho non-static. Resolve defining
-    /// class + dynamic dispatch; locals physical 2-slot; monitor synchronized.
-    pub(super) fn push_call(
-        &mut self,
-        named_class: &str,
-        name: &str,
-        descriptor: &str,
-        args: Vec<Value>,
-        kind: InvokeKind,
-    ) -> Result<(), InterpError> {
         let receiver = if kind == InvokeKind::Static {
             None
         } else {
@@ -944,13 +1116,36 @@ impl Vm<'_> {
             _ => named_class.to_owned(),
         };
 
-        let (defining_class, method) = match kind {
+        let found = match kind {
             InvokeKind::Virtual | InvokeKind::Interface => self
                 .find_method(&search_class, name, descriptor)
                 .or_else(|| self.find_method(named_class, name, descriptor)),
             _ => self.find_method(named_class, name, descriptor),
+        };
+
+        // Native registry tra TRƯỚC: method `native`/không `Code` hoặc native
+        // đăng ký trùng khóa. Không push frame native.
+        let defining_class = found
+            .as_ref()
+            .map_or_else(|| named_class.to_owned(), |(c, _)| c.clone());
+        if let Some(native) = self
+            .natives
+            .get(&defining_class, name, descriptor)
+            .or_else(|| self.natives.get(named_class, name, descriptor))
+        {
+            // native method không được chặn VM: đồng bộ, trả ngay.
+            let ret = native(self, &args)?;
+            let returns_void = parse_method_descriptor(descriptor)
+                .map(|md| matches!(md.returns, super::descriptor::ReturnType::Void))
+                .unwrap_or(false);
+            return Ok(PushOutcome::Native(if returns_void {
+                None
+            } else {
+                Some(ret)
+            }));
         }
-        .ok_or_else(|| InterpError::MethodNotFound {
+
+        let (defining_class, method) = found.ok_or_else(|| InterpError::MethodNotFound {
             class: named_class.to_owned(),
             name: name.to_owned(),
             descriptor: descriptor.to_owned(),
@@ -981,7 +1176,8 @@ impl Vm<'_> {
             code_attr.code.clone(),
             locals,
             usize::from(code_attr.max_stack).max(1),
-        );
+        )
+        .with_exception_table(code_attr.exception_table.clone());
 
         if method.access_flags.is_synchronized() {
             let key = if method.access_flags.is_static() {
@@ -999,7 +1195,7 @@ impl Vm<'_> {
         }
 
         self.frames.push(frame);
-        Ok(())
+        Ok(PushOutcome::PushedFrame)
     }
 
     // ------------------------------------------------------------------
