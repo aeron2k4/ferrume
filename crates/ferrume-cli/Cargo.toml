@@ -11,5 +11,8 @@ ferrume-gfx = { path = "../ferrume-gfx" }
 ferrume-audio = { path = "../ferrume-audio" }
 ferrume-ui = { path = "../ferrume-ui" }
 
+[dev-dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
 [lints]
 workspace = true

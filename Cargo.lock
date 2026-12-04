@@ -78,6 +78,7 @@ dependencies = [
  "ferrume-jvm",
  "ferrume-midp",
  "ferrume-ui",
+ "zip",
 ]
 
 [[package]]

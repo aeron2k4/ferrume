@@ -6,7 +6,11 @@
 //! CLDC/MIDP đầy đủ (#7). `startApp`: `getstatic java/lang/System.out` +
 //! `invokevirtual java/io/PrintStream.println("Hello World")`.
 
+use std::io::{Cursor, Write};
 use std::process::Command;
+
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
 
 const ACC_PUBLIC: u16 = 0x0001;
 const ACC_SUPER: u16 = 0x0020;
@@ -166,6 +170,52 @@ fn hello_world_midlet_runs_headless_and_prints_correct_log() {
     assert!(stdout.contains("Hello World"), "stdout={stdout}");
     assert_eq!(stdout.trim(), "Hello World");
     assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
+}
+
+#[test]
+fn hello_world_midlet_loads_jar_referenced_by_jad() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ferrume_cli_jad_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    archive.start_file("HelloMIDlet.class", options).unwrap();
+    archive.write_all(&emit_hello_midlet()).unwrap();
+    archive.start_file("META-INF/MANIFEST.MF", options).unwrap();
+    archive
+        .write_all(
+            b"MIDlet-Name: Manifest Name\r\nMIDlet-Version: 1.0\r\nMIDlet-1: Old, , missing.Old\r\n",
+        )
+        .unwrap();
+    let jar = archive.finish().unwrap().into_inner();
+    std::fs::write(dir.join("HelloMIDlet.jar"), jar).unwrap();
+    std::fs::write(
+        dir.join("HelloMIDlet.jad"),
+        "MIDlet-Name: JAD Name\nMIDlet-Version: 2.0\nMIDlet-1: Hello, , HelloMIDlet\nMIDlet-Jar-URL: HelloMIDlet.jar\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ferrume-cli"))
+        .arg("run")
+        .arg(dir.join("HelloMIDlet.jad"))
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "Hello World"
+    );
 }
 
 #[test]

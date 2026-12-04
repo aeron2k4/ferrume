@@ -78,6 +78,8 @@ pub struct Vm<'a> {
     current_thread: Value,
     /// `System.gc` request; GC only runs at next safe point (#8).
     gc_requested: bool,
+    /// References held by host-side runtime managers.
+    external_roots: Vec<ObjRef>,
 }
 
 /// Kết quả một bước dispatch.
@@ -111,6 +113,7 @@ impl<'a> Vm<'a> {
             last_frame: None,
             current_thread: Value::Null,
             gc_requested: false,
+            external_roots: Vec::new(),
         };
         crate::classlib::register_natives(&mut vm);
         vm
@@ -175,6 +178,29 @@ impl<'a> Vm<'a> {
         self.heap.mark_sweep(&roots);
     }
 
+    /// Keep a host-owned object alive across VM calls and safe points.
+    pub fn retain_external_root(&mut self, value: &Value) {
+        if let Value::Reference(reference) = value {
+            self.external_roots.push(*reference);
+        }
+    }
+
+    /// Release one matching host-owned root. Returns whether one was removed.
+    pub fn release_external_root(&mut self, value: &Value) -> bool {
+        let Value::Reference(reference) = value else {
+            return false;
+        };
+        let Some(index) = self
+            .external_roots
+            .iter()
+            .position(|root| root == reference)
+        else {
+            return false;
+        };
+        self.external_roots.remove(index);
+        true
+    }
+
     /// Trần heap (slot live). Mỗi instance một arena riêng.
     #[must_use]
     pub fn heap_capacity(&self) -> usize {
@@ -233,6 +259,7 @@ impl<'a> Vm<'a> {
                 roots.push(ObjRef(*idx));
             }
         }
+        roots.extend(self.external_roots.iter().copied());
         roots
     }
 
