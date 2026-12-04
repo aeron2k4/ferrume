@@ -23,6 +23,21 @@ impl MidletDescriptor {
         Self::from_sources(jar.manifest(), None)
     }
 
+    /// Build a descriptor for a caller-selected class without JAD metadata.
+    pub fn for_class(class_name: &str) -> Result<Self, MidletError> {
+        let class_name = Self::normalize_class_name(class_name)?;
+        Ok(Self {
+            attributes: BTreeMap::new(),
+            class_name,
+        })
+    }
+
+    /// Override descriptor launch class while preserving metadata attributes.
+    pub fn with_class_name(mut self, class_name: &str) -> Result<Self, MidletError> {
+        self.class_name = Self::normalize_class_name(class_name)?;
+        Ok(self)
+    }
+
     /// Read manifest attributes, then let JAD attributes override matching keys.
     pub fn from_sources(manifest: Option<&str>, jad: Option<&str>) -> Result<Self, MidletError> {
         let mut attributes = match manifest {
@@ -48,13 +63,7 @@ impl MidletDescriptor {
                 message: "expected name, icon, and class".to_owned(),
             });
         }
-        let class_name = class.replace('.', "/");
-        if class_name.starts_with('/') || class_name.ends_with('/') {
-            return Err(MidletError::InvalidDescriptor {
-                source: "MIDlet-1",
-                message: format!("invalid class name '{class}'"),
-            });
-        }
+        let class_name = Self::normalize_class_name(class)?;
         Ok(Self {
             attributes,
             class_name,
@@ -89,6 +98,21 @@ impl MidletDescriptor {
     #[must_use]
     pub fn vendor(&self) -> Option<&str> {
         self.attribute("MIDlet-Vendor")
+    }
+
+    fn normalize_class_name(class_name: &str) -> Result<String, MidletError> {
+        let normalized = class_name.trim().replace('.', "/");
+        if normalized.is_empty()
+            || normalized.starts_with('/')
+            || normalized.ends_with('/')
+            || normalized.contains("//")
+        {
+            return Err(MidletError::InvalidDescriptor {
+                source: "class name",
+                message: format!("invalid class name '{class_name}'"),
+            });
+        }
+        Ok(normalized)
     }
 }
 
