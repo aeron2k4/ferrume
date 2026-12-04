@@ -14,8 +14,9 @@
 //!
 //! Scope #6: chỉ [`register_minimal_natives`] tối thiểu đủ Hello World MIDlet
 //! chạy headless qua `ferrume-cli`. Classlib đầy đủ CLDC/MIDP = issue #7.
-//! `java.lang.Object.<init>` shim no-op issue #5 giữ nguyên (không thay bằng
-//! native); `Object.<init>` thật tới issue #7.
+//! `java.lang.Object.<init>` shim no-op issue #5 đã bỏ issue #7;
+//! `Object.<init>` thật nằm trong classlib
+//! (`crate::classlib::lang::object` / class `java/lang/Object`).
 
 use std::collections::BTreeMap;
 

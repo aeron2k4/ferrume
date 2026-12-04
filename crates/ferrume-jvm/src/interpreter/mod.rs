@@ -13,8 +13,9 @@
 //! **Giới hạn #6 (trước classlib #7):** lỗi VM tự sinh (chia 0, null, index,
 //! cast sai, ...) GIỮ NGUYÊN [`InterpError`], **KHÔNG** chuyển thành exception
 //! Java catch được. `athrow` với null → [`InterpError::NullReference`].
-//! `java.lang.Object.<init>` shim no-op issue #5 giữ nguyên (không native
-//! registry thay); `Object.<init>` thật tới #7.
+//! `java.lang.Object.<init>` shim no-op issue #5 đã bỏ issue #7;
+//! `Object.<init>` thật nằm trong classlib
+//! (`crate::classlib::lang::object` / class `java/lang/Object`).
 //!
 //! Heap object/array tối thiểu (issue #8 GC tách riêng). Monitor cơ bản
 //! reentrant (threading issue #9 tách riêng).
