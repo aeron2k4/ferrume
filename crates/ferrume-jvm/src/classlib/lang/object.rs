@@ -1,6 +1,5 @@
 //! `java.lang.Object` and `java.lang.Class` natives. No #5 shim remains.
 
-use crate::interpreter::frame::MonitorKey;
 use crate::interpreter::{InterpError, InvokeKindKind, Value, Vm};
 
 use super::super::{
@@ -30,7 +29,7 @@ pub(crate) fn register(vm: &mut Vm<'_>) {
         native_object_to_string,
     );
     vm.register_native(object, "notify", "()V", native_object_notify);
-    vm.register_native(object, "notifyAll", "()V", native_object_notify);
+    vm.register_native(object, "notifyAll", "()V", native_object_notify_all);
     vm.register_native(object, "wait", "()V", native_object_wait);
     vm.register_native(object, "wait", "(J)V", native_object_wait);
     vm.register_native(object, "wait", "(JI)V", native_object_wait);
@@ -97,47 +96,62 @@ fn native_object_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 }
 
 fn native_object_notify(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    let key = monitor_key(&receiver(args)?);
-    if vm.monitors().get(&key).copied().unwrap_or(0) == 0 {
-        return Err(throw_java(
+    let object = receiver(args)?;
+    vm.notify_current(&object, false).map_err(|_| {
+        throw_java(
             vm,
             super::super::ILLEGAL_MONITOR_STATE,
             Some("not owner".into()),
-        ));
-    }
-    Ok(Value::Null) // no scheduler in #7/#9
+        )
+    })?;
+    Ok(Value::Null)
+}
+
+fn native_object_notify_all(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let object = receiver(args)?;
+    vm.notify_current(&object, true).map_err(|_| {
+        throw_java(
+            vm,
+            super::super::ILLEGAL_MONITOR_STATE,
+            Some("not owner".into()),
+        )
+    })?;
+    Ok(Value::Null)
 }
 
 fn native_object_wait(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    let key = monitor_key(&receiver(args)?);
-    if vm.monitors().get(&key).copied().unwrap_or(0) == 0 {
-        return Err(throw_java(
-            vm,
-            super::super::ILLEGAL_MONITOR_STATE,
-            Some("not owner".into()),
-        ));
-    }
-    if args.len() >= 2 && args.get(1).and_then(|v| v.as_long().ok()).unwrap_or(0) < 0 {
+    let object = receiver(args)?;
+    let millis = args
+        .get(1)
+        .map(|value| value.as_long())
+        .transpose()
+        .map_err(|_| super::super::native_error("expected long argument"))?
+        .unwrap_or(0);
+    if millis < 0 {
         return Err(throw_java(
             vm,
             super::super::ILLEGAL_ARGUMENT,
             Some("timeout < 0".into()),
         ));
     }
-    if args.len() >= 3 {
-        let nanos = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
-        if !(0..=999_999).contains(&nanos) {
-            return Err(throw_java(vm, super::super::ILLEGAL_ARGUMENT, None));
-        }
+    let nanos = args
+        .get(2)
+        .map(|value| value.as_int())
+        .transpose()
+        .map_err(|_| super::super::native_error("expected int argument"))?
+        .unwrap_or(0);
+    if !(0..=999_999).contains(&nanos) {
+        return Err(throw_java(vm, super::super::ILLEGAL_ARGUMENT, None));
     }
-    Ok(Value::Null) // no blocking/scheduler in #7/#9
-}
-
-fn monitor_key(value: &Value) -> MonitorKey {
-    match value {
-        Value::Reference(r) => MonitorKey::Object(r.0),
-        _ => MonitorKey::Class("java/lang/Object".into()),
-    }
+    vm.wait_current(&object, millis as u64, nanos as u32)
+        .map_err(|_| {
+            throw_java(
+                vm,
+                super::super::ILLEGAL_MONITOR_STATE,
+                Some("not owner".into()),
+            )
+        })?;
+    Ok(Value::Null)
 }
 
 fn native_class_for_name(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {

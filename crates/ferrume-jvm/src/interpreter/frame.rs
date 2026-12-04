@@ -42,6 +42,8 @@ pub struct Frame {
     pub max_stack: usize,
     /// Monitor đang giữ (synchronized method / `monitorenter` khớp frame).
     pub monitor: Option<MonitorKey>,
+    /// Synchronized-method monitor đã acquire chưa.
+    pub monitor_acquired: bool,
 }
 
 impl Frame {
@@ -67,6 +69,7 @@ impl Frame {
             exception_table: Vec::new(),
             max_stack,
             monitor: None,
+            monitor_acquired: false,
         }
     }
 

@@ -66,9 +66,37 @@ impl Vm<'_> {
         }
     }
 
+    /// Execute one cooperative turn. A native yield/block request leaves frames
+    /// intact so scheduler can save them under current Java thread.
+    pub(super) fn execute_slice(&mut self) -> Result<bool, InterpError> {
+        self.execute()?;
+        Ok(self.frames.is_empty())
+    }
+
     fn execute_inner(&mut self) -> Result<Option<Value>, InterpError> {
         let mut top_return = None;
         while !self.frames.is_empty() {
+            let pending_monitor = self.frames.last().and_then(|frame| {
+                if !frame.monitor_acquired {
+                    frame.monitor.clone()
+                } else {
+                    None
+                }
+            });
+            if let Some(key) = pending_monitor {
+                if self.acquire(&key) {
+                    if let Some(frame) = self.frames.last_mut() {
+                        frame.monitor_acquired = true;
+                    }
+                } else {
+                    self.scheduler_request = Some(super::scheduler::SchedulerRequest::Block {
+                        monitor: key,
+                        depth: 1,
+                        acquire_on_wake: true,
+                    });
+                    break;
+                }
+            }
             // **Điểm an toàn GC** (issue #8): giữa instruction; mọi giá trị heap
             // đã nằm trong frame (operand stack/locals)/static/... Không GC trong step.
             self.safe_point();
@@ -113,6 +141,9 @@ impl Vm<'_> {
                         return Err(self.uncaught_exception(&exception));
                     }
                 }
+            }
+            if self.scheduler_mode && self.scheduler_request.is_some() {
+                break;
             }
         }
         Ok(top_return)
@@ -174,9 +205,12 @@ impl Vm<'_> {
                 return true;
             }
             let mut frame = self.frames.pop().expect("frames non-empty");
-            if let Some(key) = frame.monitor.take() {
+            if frame.monitor_acquired
+                && let Some(key) = frame.monitor.take()
+            {
                 self.release_quiet(&key);
             }
+            frame.monitor_acquired = false;
             self.last_frame = Some(frame);
         }
     }
@@ -242,9 +276,12 @@ impl Vm<'_> {
 
     fn unwind_release(&mut self) {
         while let Some(mut f) = self.frames.pop() {
-            if let Some(k) = f.monitor.take() {
+            if f.monitor_acquired
+                && let Some(k) = f.monitor.take()
+            {
                 self.release_quiet(&k);
             }
+            f.monitor_acquired = false;
         }
     }
 
@@ -1050,8 +1087,18 @@ impl Vm<'_> {
             // ---- Monitor ----
             op::MONITORENTER => {
                 let r = self.pop_ref(pc)?;
-                let key = self.monitor_key(r, pc)?;
-                self.acquire(&key);
+                let key = self.monitor_key(r.clone(), pc)?;
+                if !self.acquire(&key) {
+                    if let Some(frame) = self.frames.last_mut() {
+                        frame.operand_stack.push(r.clone());
+                        frame.pc = pc;
+                    }
+                    self.scheduler_request = Some(super::scheduler::SchedulerRequest::Block {
+                        monitor: key,
+                        depth: 0,
+                        acquire_on_wake: false,
+                    });
+                }
             }
             op::MONITOREXIT => {
                 let r = self.pop_ref(pc)?;
@@ -1075,9 +1122,12 @@ impl Vm<'_> {
         let mut frame = self.frames.pop().ok_or_else(|| InterpError::Malformed {
             message: "return with no frame".to_owned(),
         })?;
-        if let Some(key) = frame.monitor.take() {
+        if frame.monitor_acquired
+            && let Some(key) = frame.monitor.take()
+        {
             self.release(&key)?;
         }
+        frame.monitor_acquired = false;
         self.last_frame = Some(frame.clone());
         if let Some(v) = &ret
             && let Some(caller) = self.frames.last_mut()
@@ -1238,8 +1288,16 @@ impl Vm<'_> {
             } else {
                 MonitorKey::Class(defining_class.clone())
             };
-            self.acquire(&key);
+            let monitor_acquired = self.acquire(&key);
+            if !monitor_acquired {
+                self.scheduler_request = Some(super::scheduler::SchedulerRequest::Block {
+                    monitor: key.clone(),
+                    depth: 1,
+                    acquire_on_wake: true,
+                });
+            }
             frame.monitor = Some(key);
+            frame.monitor_acquired = monitor_acquired;
         }
 
         self.frames.push(frame);
@@ -1329,25 +1387,48 @@ impl Vm<'_> {
     // ------------------------------------------------------------------
 
     fn monitor_key(&self, v: Value, pc: usize) -> Result<MonitorKey, InterpError> {
-        match v.as_reference() {
-            Ok(Some(r)) => Ok(MonitorKey::Object(r.0)),
-            Ok(None) => Err(InterpError::NullReference { pc }),
-            Err(_) => Err(InterpError::TypeMismatch {
-                message: "monitor on non-reference".to_owned(),
-            }),
-        }
+        self.monitor_key_for_value(&v).map_err(|error| match error {
+            InterpError::NullReference { .. } => InterpError::NullReference { pc },
+            other => other,
+        })
     }
 
-    fn acquire(&mut self, key: &MonitorKey) {
-        *self.monitors.entry(key.clone()).or_insert(0) += 1;
+    pub(super) fn can_acquire_for(&self, thread_id: super::ThreadId, key: &MonitorKey) -> bool {
+        self.monitor_owners
+            .get(key)
+            .is_none_or(|owner| *owner == thread_id)
+    }
+
+    pub(super) fn acquire_for(
+        &mut self,
+        thread_id: super::ThreadId,
+        key: &MonitorKey,
+        depth: usize,
+    ) {
+        self.monitor_owners.insert(key.clone(), thread_id);
+        *self.monitors.entry(key.clone()).or_insert(0) += depth;
+    }
+
+    fn acquire(&mut self, key: &MonitorKey) -> bool {
+        if !self.can_acquire_for(self.current_thread_id, key) {
+            return false;
+        }
+        self.acquire_for(self.current_thread_id, key, 1);
+        true
     }
 
     fn release(&mut self, key: &MonitorKey) -> Result<(), InterpError> {
+        if self.monitor_owners.get(key).copied() != Some(self.current_thread_id) {
+            return Err(InterpError::Monitor {
+                message: format!("monitor release without ownership {key:?}"),
+            });
+        }
         match self.monitors.get_mut(key) {
             Some(n) if *n > 0 => {
                 *n -= 1;
                 if *n == 0 {
                     self.monitors.remove(key);
+                    self.monitor_owners.remove(key);
                 }
                 Ok(())
             }
@@ -1358,12 +1439,16 @@ impl Vm<'_> {
     }
 
     fn release_quiet(&mut self, key: &MonitorKey) {
+        if self.monitor_owners.get(key).copied() != Some(self.current_thread_id) {
+            return;
+        }
         if let Some(n) = self.monitors.get_mut(key) {
             if *n > 0 {
                 *n -= 1;
             }
             if *n == 0 {
                 self.monitors.remove(key);
+                self.monitor_owners.remove(key);
             }
         }
     }
