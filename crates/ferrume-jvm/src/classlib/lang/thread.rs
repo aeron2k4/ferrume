@@ -1,10 +1,10 @@
 //! `java.lang.Thread` API only. Green-thread scheduling is explicitly #9.
 
-use crate::interpreter::{InvokeKindKind, Value, Vm};
+use crate::interpreter::{Value, Vm};
 
 use super::super::{
-    ILLEGAL_ARGUMENT, ILLEGAL_THREAD_STATE, NativeResult, alloc_string, class_name, get_field,
-    get_int, int_arg, long_arg, receiver, set_field, string_value, throw_java,
+    ILLEGAL_ARGUMENT, ILLEGAL_THREAD_STATE, NativeResult, alloc_string, get_field, get_int,
+    int_arg, long_arg, native_error, receiver, set_field, string_value, throw_java,
 };
 
 pub(crate) fn register(vm: &mut Vm<'_>) {
@@ -107,8 +107,8 @@ fn native_thread_current(vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
     Ok(vm.current_thread().clone())
 }
 
-fn native_thread_active_count(_vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
-    Ok(Value::Int(1))
+fn native_thread_active_count(vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
+    Ok(Value::Int(vm.active_thread_count() as i32))
 }
 
 fn native_thread_get_name(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -147,9 +147,11 @@ fn native_thread_join(_vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
 }
 
 fn native_thread_sleep(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    if long_arg(args, 0)? < 0 {
+    let millis = long_arg(args, 0)?;
+    if millis < 0 {
         return Err(throw_java(vm, ILLEGAL_ARGUMENT, Some("timeout < 0".into())));
     }
+    vm.sleep_current(millis as u64)?;
     Ok(Value::Null)
 }
 
@@ -162,22 +164,15 @@ fn native_thread_start(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
             Some("already started".into()),
         ));
     }
-    set_field(vm, &this, "started", Value::Int(1));
-    Ok(Value::Null) // no scheduler in #7/#9
+    vm.start_thread(this.clone())
+        .map_err(|error| native_error(error.to_string()))?;
+    Ok(Value::Null)
 }
 
 fn native_thread_run(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let target = get_field(vm, &receiver(args)?, "target");
     if !matches!(target, Value::Null) {
-        let class = class_name(vm, &target);
-        vm.invoke_virtual(
-            &class,
-            "run",
-            "()V",
-            target,
-            vec![],
-            InvokeKindKind::Virtual,
-        )?;
+        vm.run_thread_target(target)?;
     }
     Ok(Value::Null)
 }
@@ -194,6 +189,7 @@ fn native_thread_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     alloc_string(vm, format!("Thread[{name},{priority}]"))
 }
 
-fn native_thread_yield(_vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
+fn native_thread_yield(vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
+    vm.request_yield();
     Ok(Value::Null)
 }

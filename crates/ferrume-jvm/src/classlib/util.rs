@@ -1224,7 +1224,7 @@ fn random_set_seed_value(vm: &mut Vm<'_>, this: &Value, seed: i64) {
 
 fn random_init(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
-    let seed = current_time_millis(vm).unwrap_or(0x9E3779B97F4A7C15u64 as i64);
+    let seed = current_time_millis(vm);
     random_set_seed_value(vm, &this, seed);
     Ok(Value::Null)
 }
@@ -1323,13 +1323,9 @@ fn random_next_long(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     Ok(Value::Long((high << 32).wrapping_add(low)))
 }
 
-fn current_time_millis(vm: &mut Vm<'_>) -> Option<i64> {
-    // Reuse java.lang.System.currentTimeMillis semantics (wall clock).
-    let _ = vm;
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_millis() as i64)
+fn current_time_millis(vm: &Vm<'_>) -> i64 {
+    // Reuse java.lang.System.currentTimeMillis semantics (instance virtual clock).
+    vm.virtual_time_millis().min(i64::MAX as u64) as i64
 }
 
 // ---------------------------------------------------------------------------
@@ -1338,7 +1334,7 @@ fn current_time_millis(vm: &mut Vm<'_>) -> Option<i64> {
 
 fn date_init(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
-    let now = current_time_millis(vm).unwrap_or(0);
+    let now = current_time_millis(vm);
     set_field(vm, &this, "time", Value::Long(now));
     Ok(Value::Null)
 }
