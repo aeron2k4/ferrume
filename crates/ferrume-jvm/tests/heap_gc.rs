@@ -121,6 +121,27 @@ fn configurable_capacity_per_instance() {
 }
 
 #[test]
+fn system_gc_runs_only_at_safe_point() {
+    let mut loader = ClassLoader::new(SystemClassLib::bundled());
+    let mut vm = Vm::new(&mut loader);
+    native::register_minimal_natives(&mut vm);
+    let orphan = vm
+        .heap_mut()
+        .alloc_object("Orphan".to_owned(), BTreeMap::new())
+        .unwrap();
+    let gc_before = vm.heap().gc_count();
+
+    vm.invoke_static("java/lang/System", "gc", "()V", vec![])
+        .unwrap();
+    assert_eq!(vm.heap().gc_count(), gc_before);
+    assert!(vm.heap().get(orphan).is_some());
+
+    vm.safe_point();
+    assert_eq!(vm.heap().gc_count(), gc_before + 1);
+    assert!(vm.heap().get(orphan).is_none());
+}
+
+#[test]
 fn reserved_oom_object_always_valid() {
     let h = Heap::with_capacity(1);
     let v = h.oom_value();
