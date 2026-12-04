@@ -73,6 +73,8 @@ pub struct Vm<'a> {
     monitors: BTreeMap<MonitorKey, usize>,
     /// Snapshot frame cuối bị bỏ (để inspect).
     last_frame: Option<Frame>,
+    /// Single synthetic main thread until green-thread scheduler (#9).
+    current_thread: Value,
 }
 
 /// Kết quả một bước dispatch.
@@ -95,7 +97,7 @@ enum InvokeKind {
 impl<'a> Vm<'a> {
     /// Tạo VM mượn [`ClassLoader`].
     pub fn new(loader: &'a mut ClassLoader) -> Self {
-        Self {
+        let mut vm = Self {
             loader,
             classes: BTreeMap::new(),
             statics: BTreeMap::new(),
@@ -104,7 +106,21 @@ impl<'a> Vm<'a> {
             natives: NativeRegistry::new(),
             monitors: BTreeMap::new(),
             last_frame: None,
-        }
+            current_thread: Value::Null,
+        };
+        crate::classlib::register_natives(&mut vm);
+        vm
+    }
+
+    /// Synthetic current thread (#9 scheduler is not implemented).
+    #[must_use]
+    pub fn current_thread(&self) -> &Value {
+        &self.current_thread
+    }
+
+    /// Set synthetic current thread.
+    pub fn set_current_thread(&mut self, thread: Value) {
+        self.current_thread = thread;
     }
 
     /// Heap.
@@ -269,6 +285,22 @@ impl<'a> Vm<'a> {
         })
     }
 
+    /// Allocate a VM-created Java exception with `java.lang.Throwable.message`.
+    /// No `<init>` call is needed; generated exception classes use this field.
+    pub fn new_java_exception(&mut self, class_name: &str, message: Option<String>) -> Value {
+        let r = self
+            .heap
+            .alloc_object(class_name.to_owned(), BTreeMap::new());
+        let message = match message {
+            Some(message) => Value::Reference(self.heap.alloc_string(message)),
+            None => Value::Null,
+        };
+        if let Some(HeapEntry::Object(o)) = self.heap.get_mut(r) {
+            o.fields.insert("message".to_owned(), message);
+        }
+        Value::Reference(r)
+    }
+
     /// `new` object (không tự gọi `<init>`). Cấp phát instance field default.
     pub fn new_object(&mut self, class_name: &str) -> Result<Value, InterpError> {
         let class_name = normalize_class(class_name);
@@ -319,23 +351,48 @@ impl<'a> Vm<'a> {
             table.insert(k.clone(), val);
         }
 
+        // Nạp superclass + interface vào VM để `find_method`/`find_field` tìm được.
+        let super_name = class_file
+            .super_class_name()
+            .ok()
+            .flatten()
+            .map(|s| s.to_string());
+        let interfaces = class_file
+            .interface_names()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+
         self.classes.insert(class_name.clone(), class_file);
         self.statics
             .entry(class_name.clone())
             .or_default()
             .extend(table);
 
-        // java/lang/System.out: instance java/io/PrintStream.
-        // Minimal native shim #6; classlib đầy đủ issue #7.
+        if let Some(super_name) = super_name
+            && super_name != class_name
+        {
+            self.ensure_class(&super_name)?;
+        }
+        for interface in interfaces {
+            if interface != class_name {
+                self.ensure_class(&interface)?;
+            }
+        }
+
+        // java/lang/System.out / err: instances java/io/PrintStream (CLDC).
         if class_name == native::SYSTEM_CLASS {
             self.ensure_class(native::PRINT_STREAM_CLASS)?;
-            let out = self
-                .heap
-                .alloc_object(native::PRINT_STREAM_CLASS.to_owned(), BTreeMap::new());
-            self.statics
-                .entry(class_name)
-                .or_default()
-                .insert("out".to_owned(), Value::Reference(out));
+            for field in ["out", "err"] {
+                let stream = self
+                    .heap
+                    .alloc_object(native::PRINT_STREAM_CLASS.to_owned(), BTreeMap::new());
+                self.statics
+                    .entry(class_name.clone())
+                    .or_default()
+                    .insert(field.to_owned(), Value::Reference(stream));
+            }
         }
         Ok(())
     }
@@ -405,7 +462,8 @@ impl<'a> Vm<'a> {
     }
 
     /// `sub` là subtype `target` (class + interface + java/lang/Object)?
-    fn is_subclass_of(&self, sub: &str, target: &str) -> bool {
+    #[must_use]
+    pub fn is_subclass_of(&self, sub: &str, target: &str) -> bool {
         if sub == target || target == "java/lang/Object" {
             return true;
         }
@@ -434,7 +492,8 @@ impl<'a> Vm<'a> {
     }
 
     /// `instanceof`/`checkcast`. `target` internal class name hoặc `[...` array.
-    fn is_instance_of(&self, value: &Value, target: &str) -> bool {
+    #[must_use]
+    pub fn is_instance_of(&self, value: &Value, target: &str) -> bool {
         let r = match value {
             Value::Null => return false,
             Value::Reference(r) => *r,

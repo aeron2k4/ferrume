@@ -14,6 +14,7 @@
 
 use std::fmt;
 
+use super::value::Value;
 use crate::classfile::ClassFileError;
 use crate::classloader::LoaderError;
 
@@ -86,6 +87,10 @@ pub enum InterpError {
         /// Địa chỉ byte.
         pc: usize,
     },
+    /// Exception Java tường minh do classlib/native sinh; lan truyền exception table.
+    Java(Value),
+    /// `System.exit(int)`; không Java exception và không catch được.
+    Exit(i32),
     /// Lỗi số học (vd chia 0).
     Arithmetic {
         /// Mô tả.
@@ -160,6 +165,8 @@ impl fmt::Display for InterpError {
             }
             InterpError::TypeMismatch { message } => write!(f, "type mismatch: {message}"),
             InterpError::NullReference { pc } => write!(f, "null reference at pc {pc}"),
+            InterpError::Java(value) => write!(f, "java exception: {value}"),
+            InterpError::Exit(status) => write!(f, "system exit {status}"),
             InterpError::Arithmetic { message } => write!(f, "arithmetic error: {message}"),
             InterpError::ArrayIndexOutOfBounds { index, length } => {
                 write!(f, "array index {index} out of bounds for length {length}")

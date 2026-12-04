@@ -7,6 +7,7 @@
 //! bytecode, không class loader, không kiểm tra bytecode đầy đủ.
 
 pub mod classfile;
+pub mod classlib;
 pub mod classloader;
 pub mod interpreter;
 

@@ -159,26 +159,23 @@ fn register_minimal_natives_registers_required_set() {
         reg.get("javax/microedition/midlet/MIDlet", "destroyApp", "(Z)V")
             .is_some()
     );
-    // log headless
+    // `java/io/PrintStream.println` đã chuyển sang classlib #7 (`java.io`).
     assert!(
         reg.get("java/io/PrintStream", "println", "(Ljava/lang/String;)V")
             .is_some()
     );
-    // KHÔNG làm thêm
-    assert_eq!(reg.len(), 5);
 }
 
 // ---------------------------------------------------------------------------
-// `java/lang/Object.<init>` shim no-op issue #5 giữ nguyên (không native)
+// `java/lang/Object.<init>` shim issue #5 đã bỏ issue #7: Object `<init>` thật
 // ---------------------------------------------------------------------------
 
 #[test]
-fn object_init_shim_issue5_still_works_and_is_not_native() {
+fn object_init_issue7_real_method_no_shim() {
     let mut loader = loader_with("T", emit_minimal_class(&MinimalClass::app("T")));
     let mut vm = Vm::new(&mut loader);
-    // shim java/lang/Object.<init> không cần đăng ký native; không panic.
-    assert!(vm.native_registry().is_empty()); // shim KHÔNG native registry
-    // invokespecial java/lang/Object.<init>()V khi Object không có <init> -> shim no-op.
+    // issue #7: classlib sẵn sinh java/lang/Object.<init>()V thật; không shim.
+    // invokespecial java/lang/Object.<init>()V hoạt động, không panic.
     let obj = vm.new_object("T").unwrap();
     vm.invoke_virtual(
         "java/lang/Object",

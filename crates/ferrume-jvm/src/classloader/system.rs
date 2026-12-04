@@ -22,11 +22,21 @@ pub struct SystemClassLib {
 }
 
 impl SystemClassLib {
-    /// Classlib đóng gói mặc định (tối thiểu issue #4): `java/lang/Object`.
+    /// Classlib đóng gói mặc định.
+    ///
+    /// Tích hợp classlib sạch-room CLDC 1.1/MIDP 2.0 (issue #7): mọi class
+    /// trong [`crate::classlib::class_names`] được sinh bằng
+    /// [`crate::classlib::system_class`]. `java/lang/Object` issue #4 vẫn
+    /// được seed trước rồi ghi đè bởi classlib #7 (`Object.<init>` thật).
     #[must_use]
     pub fn bundled() -> Self {
         let mut lib = Self::default();
         lib.insert(JAVA_LANG_OBJECT, emit_object_class());
+        for name in crate::classlib::class_names() {
+            if let Some(bytes) = crate::classlib::system_class(name) {
+                lib.insert(name, bytes);
+            }
+        }
         lib
     }
 
