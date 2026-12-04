@@ -14,15 +14,14 @@
 //!
 //! Scope #6: chỉ [`register_minimal_natives`] tối thiểu đủ Hello World MIDlet
 //! chạy headless qua `ferrume-cli`. Classlib đầy đủ CLDC/MIDP = issue #7.
-//! `java.lang.Object.<init>` shim no-op issue #5 giữ nguyên (không thay bằng
-//! native); `Object.<init>` thật tới issue #7.
+//! `java.lang.Object.<init>` shim no-op issue #5 đã bỏ issue #7;
+//! `Object.<init>` thật nằm trong classlib
+//! (`crate::classlib::lang::object` / class `java/lang/Object`).
 
 use std::collections::BTreeMap;
-use std::io::Write;
 
 use super::InterpError;
 use super::Vm;
-use super::heap::HeapEntry;
 use super::value::Value;
 use crate::classloader::classgen::{
     ACC_NATIVE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC, ClassField, ClassMethod,
@@ -133,6 +132,7 @@ pub fn minimal_native_class(name: &str) -> Option<Vec<u8>> {
                 name: "out".to_owned(),
                 descriptor: format!("L{PRINT_STREAM_CLASS};"),
                 access_flags: ACC_PUBLIC | ACC_STATIC | 0x0010, // ACC_FINAL
+                constant_value: None,
             }],
             &[],
         )),
@@ -160,53 +160,20 @@ pub fn minimal_native_class(name: &str) -> Option<Vec<u8>> {
 /// - `java/io/PrintStream.println(Ljava/lang/String;)V` in log ra stdout
 ///   (`java.lang.System.out`; minimal shim native, classlib đầy đủ issue #7)
 pub fn register_minimal_natives(vm: &mut Vm<'_>) {
-    // Nạp class skeleton tối thiểu (không classlib đầy đủ issue #7).
-    for name in [MIDLET_CLASS, SYSTEM_CLASS, PRINT_STREAM_CLASS] {
-        if let Some(bytes) = minimal_native_class(name) {
-            vm.loader_mut().insert_system_class(name, bytes);
-        }
+    // Chỉ nạp class skeleton tối thiểu chưa thuộc classlib #7 (MIDlet).
+    // KHÔNG ghi đè classlib `java/lang/System` / `java/io/PrintStream` (#7).
+    if let Some(bytes) = minimal_native_class(MIDLET_CLASS) {
+        vm.loader_mut().insert_system_class(MIDLET_CLASS, bytes);
     }
     let reg = vm.native_registry_mut();
+    // Natives tối thiểu vẫn cần (#6); classlib #7 đã đăng ký phần còn lại.
     reg.register(MIDLET_CLASS, "<init>", "()V", native_noop);
     reg.register(MIDLET_CLASS, "startApp", "()V", native_noop);
     reg.register(MIDLET_CLASS, "pauseApp", "()V", native_noop);
     reg.register(MIDLET_CLASS, "destroyApp", "(Z)V", native_noop);
-    reg.register(
-        PRINT_STREAM_CLASS,
-        "println",
-        "(Ljava/lang/String;)V",
-        native_println,
-    );
 }
 
 /// Native no-op trả void.
 fn native_noop(_vm: &mut Vm<'_>, _args: &[Value]) -> Result<Value, InterpError> {
     Ok(Value::Null)
-}
-
-/// `PrintStream.println(String)` headless: in log ra **stdout** + newline.
-/// Native không block VM ngoài việc ghi stdout ngắn đồng bộ.
-fn native_println(vm: &mut Vm<'_>, args: &[Value]) -> Result<Value, InterpError> {
-    // invokevirtual: args[0]=`this`, args[1]=String. Native không block VM.
-    let arg = args.get(1).or_else(|| args.first());
-    let text = match arg {
-        Some(v) => value_to_string(vm, v)?.unwrap_or_default(),
-        None => String::new(),
-    };
-    let mut out = std::io::stdout().lock();
-    writeln!(out, "{text}").map_err(|e| InterpError::Malformed {
-        message: format!("native println: {e}"),
-    })?;
-    Ok(Value::Null)
-}
-
-/// Chuỗi Rust từ value string nếu lấy được.
-fn value_to_string(vm: &Vm<'_>, v: &Value) -> Result<Option<String>, InterpError> {
-    match v {
-        Value::Reference(r) => Ok(match vm.heap().get(*r) {
-            Some(HeapEntry::String(s)) => Some(s.clone()),
-            _ => None,
-        }),
-        _ => Ok(None),
-    }
 }

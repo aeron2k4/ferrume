@@ -13,8 +13,14 @@ pub const ACC_PROTECTED: u16 = 0x0004;
 pub const ACC_STATIC: u16 = 0x0008;
 /// `ACC_SUPER`.
 pub const ACC_SUPER: u16 = 0x0020;
+/// `ACC_FINAL`.
+pub const ACC_FINAL: u16 = 0x0010;
 /// `ACC_NATIVE` (không có `Code`; chạy qua native registry issue #6).
 pub const ACC_NATIVE: u16 = 0x0100;
+/// `ACC_INTERFACE`.
+pub const ACC_INTERFACE: u16 = 0x0200;
+/// `ACC_ABSTRACT`.
+pub const ACC_ABSTRACT: u16 = 0x0400;
 /// `ACC_STATIC` (cho `<clinit>`).
 const ACC_STATIC_METHOD: u16 = 0x0008;
 
@@ -82,6 +88,23 @@ pub struct ClassField {
     pub descriptor: String,
     /// Access flags.
     pub access_flags: u16,
+    /// Optional `ConstantValue` attribute.
+    pub constant_value: Option<ConstantValue>,
+}
+
+/// Giá trị `ConstantValue` hợp lệ cho field tĩnh.
+#[derive(Clone, Debug)]
+pub enum ConstantValue {
+    /// `int`/`boolean`/`byte`/`short`/`char`.
+    Int(i32),
+    /// `long`.
+    Long(i64),
+    /// `float`.
+    Float(f32),
+    /// `double`.
+    Double(f64),
+    /// `String`.
+    String(String),
 }
 
 /// Method trong class sinh tự động.
@@ -146,6 +169,19 @@ pub fn emit_class_with_methods(
     fields: &[ClassField],
     methods: &[ClassMethod],
 ) -> Vec<u8> {
+    emit_class_with_methods_and_interfaces(name, super_name, access_flags, &[], fields, methods)
+}
+
+/// Như [`emit_class_with_methods`], thêm interface list.
+#[must_use]
+pub fn emit_class_with_methods_and_interfaces(
+    name: &str,
+    super_name: Option<&str>,
+    access_flags: u16,
+    interfaces: &[&str],
+    fields: &[ClassField],
+    methods: &[ClassMethod],
+) -> Vec<u8> {
     let mut cp = CpBuilder::new();
 
     let name_utf = cp.utf8(name);
@@ -160,13 +196,23 @@ pub fn emit_class_with_methods(
 
     // fields
     let mut field_out = Vec::new();
+    let constant_value_name = cp.utf8("ConstantValue");
     for f in fields {
         let name_index = cp.utf8(&f.name);
         let descriptor_index = cp.utf8(&f.descriptor);
+        let constant_value_index = f.constant_value.as_ref().map(|value| match value {
+            ConstantValue::Int(v) => cp.integer(*v),
+            ConstantValue::Long(v) => cp.long(*v),
+            ConstantValue::Float(v) => cp.float(*v),
+            ConstantValue::Double(v) => cp.double(*v),
+            ConstantValue::String(v) => cp.string(v),
+        });
         field_out.push(FieldOut {
             access_flags: f.access_flags,
             name_index,
             descriptor_index,
+            constant_value_name,
+            constant_value_index,
         });
     }
 
@@ -213,6 +259,14 @@ pub fn emit_class_with_methods(
         });
     }
 
+    let interface_indices: Vec<u16> = interfaces
+        .iter()
+        .map(|name| {
+            let name_index = cp.utf8(name);
+            cp.class(name_index)
+        })
+        .collect();
+
     let cp_entries = cp.finish();
     let mut out = Vec::new();
 
@@ -233,7 +287,14 @@ pub fn emit_class_with_methods(
     out.extend_from_slice(&access_flags.to_be_bytes());
     out.extend_from_slice(&this_class.to_be_bytes());
     out.extend_from_slice(&super_class.to_be_bytes());
-    out.extend_from_slice(&0u16.to_be_bytes()); // interfaces_count
+    out.extend_from_slice(
+        &u16::try_from(interface_indices.len())
+            .unwrap_or(u16::MAX)
+            .to_be_bytes(),
+    );
+    for &interface in &interface_indices {
+        out.extend_from_slice(&interface.to_be_bytes());
+    }
     // fields
     out.extend_from_slice(
         &u16::try_from(field_out.len())
@@ -256,6 +317,69 @@ pub fn emit_class_with_methods(
     out
 }
 
+/// Sinh interface CLDC với method abstract không `Code`.
+#[must_use]
+pub fn emit_interface(name: &str, super_interfaces: &[&str], methods: &[ClassMethod]) -> Vec<u8> {
+    let mut cp = CpBuilder::new();
+    let name_utf = cp.utf8(name);
+    let this_class = cp.class(name_utf);
+    let object_utf = cp.utf8("java/lang/Object");
+    let super_class = cp.class(object_utf);
+    let mut method_out = Vec::new();
+    for m in methods {
+        let name_index = cp.utf8(&m.name);
+        let descriptor_index = cp.utf8(&m.descriptor);
+        method_out.push(MethodOut {
+            access_flags: m.access_flags | ACC_PUBLIC | ACC_ABSTRACT,
+            name_index,
+            descriptor_index,
+            code: None,
+        });
+    }
+    let interface_indices: Vec<u16> = super_interfaces
+        .iter()
+        .map(|name| {
+            let name_index = cp.utf8(name);
+            cp.class(name_index)
+        })
+        .collect();
+    let cp_entries = cp.finish();
+    let mut out = Vec::new();
+    out.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&48u16.to_be_bytes());
+    out.extend_from_slice(
+        &u16::try_from(cp_entries.len() + 1)
+            .unwrap_or(u16::MAX)
+            .to_be_bytes(),
+    );
+    for entry in &cp_entries {
+        entry.write(&mut out);
+    }
+    out.extend_from_slice(&(ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT).to_be_bytes());
+    out.extend_from_slice(&this_class.to_be_bytes());
+    out.extend_from_slice(&super_class.to_be_bytes());
+    out.extend_from_slice(
+        &u16::try_from(interface_indices.len())
+            .unwrap_or(u16::MAX)
+            .to_be_bytes(),
+    );
+    for &interface in &interface_indices {
+        out.extend_from_slice(&interface.to_be_bytes());
+    }
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(
+        &u16::try_from(method_out.len())
+            .unwrap_or(u16::MAX)
+            .to_be_bytes(),
+    );
+    for m in &method_out {
+        m.write(&mut out);
+    }
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out
+}
+
 /// Sinh class native tối thiểu: mọi method `ACC_NATIVE`, không `Code`, không field.
 /// Chạy qua native registry (issue #6); không copy classlib Java.
 #[must_use]
@@ -267,6 +391,8 @@ struct FieldOut {
     access_flags: u16,
     name_index: u16,
     descriptor_index: u16,
+    constant_value_name: u16,
+    constant_value_index: Option<u16>,
 }
 
 impl FieldOut {
@@ -274,7 +400,15 @@ impl FieldOut {
         out.extend_from_slice(&self.access_flags.to_be_bytes());
         out.extend_from_slice(&self.name_index.to_be_bytes());
         out.extend_from_slice(&self.descriptor_index.to_be_bytes());
-        out.extend_from_slice(&0u16.to_be_bytes()); // attributes_count
+        match self.constant_value_index {
+            None => out.extend_from_slice(&0u16.to_be_bytes()),
+            Some(index) => {
+                out.extend_from_slice(&1u16.to_be_bytes());
+                out.extend_from_slice(&self.constant_value_name.to_be_bytes());
+                out.extend_from_slice(&2u32.to_be_bytes()); // attribute_length (u4) = 2
+                out.extend_from_slice(&index.to_be_bytes());
+            }
+        }
     }
 }
 
@@ -331,13 +465,20 @@ impl MethodOut {
     }
 }
 enum CpOut {
+    Empty,
     Utf8(String),
     Class(u16),
+    Integer(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    String(u16),
 }
 
 impl CpOut {
     fn write(&self, out: &mut Vec<u8>) {
         match self {
+            CpOut::Empty => {}
             CpOut::Utf8(s) => {
                 out.push(1); // CONSTANT_Utf8
                 let bytes = s.as_bytes();
@@ -349,6 +490,26 @@ impl CpOut {
             CpOut::Class(name_index) => {
                 out.push(7); // CONSTANT_Class
                 out.extend_from_slice(&name_index.to_be_bytes());
+            }
+            CpOut::Integer(v) => {
+                out.push(3); // CONSTANT_Integer
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+            CpOut::Long(v) => {
+                out.push(5); // CONSTANT_Long
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+            CpOut::Float(v) => {
+                out.push(4); // CONSTANT_Float
+                out.extend_from_slice(&v.to_bits().to_be_bytes());
+            }
+            CpOut::Double(v) => {
+                out.push(6); // CONSTANT_Double
+                out.extend_from_slice(&v.to_bits().to_be_bytes());
+            }
+            CpOut::String(string_index) => {
+                out.push(8); // CONSTANT_String
+                out.extend_from_slice(&string_index.to_be_bytes());
             }
         }
     }
@@ -372,6 +533,36 @@ impl CpBuilder {
 
     fn class(&mut self, name_index: u16) -> u16 {
         self.entries.push(CpOut::Class(name_index));
+        u16::try_from(self.entries.len()).unwrap_or(u16::MAX)
+    }
+
+    fn integer(&mut self, v: i32) -> u16 {
+        self.entries.push(CpOut::Integer(v));
+        u16::try_from(self.entries.len()).unwrap_or(u16::MAX)
+    }
+
+    fn long(&mut self, v: i64) -> u16 {
+        let index = u16::try_from(self.entries.len() + 1).unwrap_or(u16::MAX);
+        self.entries.push(CpOut::Long(v));
+        self.entries.push(CpOut::Empty);
+        index
+    }
+
+    fn float(&mut self, v: f32) -> u16 {
+        self.entries.push(CpOut::Float(v));
+        u16::try_from(self.entries.len()).unwrap_or(u16::MAX)
+    }
+
+    fn double(&mut self, v: f64) -> u16 {
+        let index = u16::try_from(self.entries.len() + 1).unwrap_or(u16::MAX);
+        self.entries.push(CpOut::Double(v));
+        self.entries.push(CpOut::Empty);
+        index
+    }
+
+    fn string(&mut self, s: &str) -> u16 {
+        let string_index = self.utf8(s);
+        self.entries.push(CpOut::String(string_index));
         u16::try_from(self.entries.len()).unwrap_or(u16::MAX)
     }
 

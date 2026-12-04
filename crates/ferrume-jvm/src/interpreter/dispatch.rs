@@ -43,7 +43,10 @@ enum StepError {
 
 impl From<InterpError> for StepError {
     fn from(e: InterpError) -> Self {
-        StepError::Vm(e)
+        match e {
+            InterpError::Java(exception) => StepError::Java(exception),
+            e => StepError::Vm(e),
+        }
     }
 }
 
@@ -73,10 +76,23 @@ impl Vm<'_> {
                         top_return = v;
                     }
                 }
-                // Lỗi VM tự sinh (chia 0, null, index, cast sai, ...):
-                // **KHÔNG** catch được bằng exception table Java (#6, trước
-                // classlib java.lang.* #7). Lan truyền InterpError.
-                Err(StepError::Vm(e)) => return Err(e),
+                // Issue #7: VM-created `ArithmeticException`, `ArrayIndexOutOfBoundsException`,
+                // `ArrayStoreException`, `ClassCastException`, `NegativeArraySizeException`,
+                // `NullPointerException`, `IllegalMonitorStateException`, and `athrow null`
+                // are converted below and matched against the exception table. Unsupported
+                // opcodes, malformed bytecode, stack underflow/overflow, resolution/type/loader
+                // errors and `InterpError::Exit` remain VM `InterpError`s. `InterpError::Java`
+                // is routed directly to `StepError::Java`; native classlib exceptions use it.
+                Err(StepError::Vm(e)) => {
+                    if let Some((class, message)) = Self::vm_exception(&e) {
+                        let exception = self.new_java_exception(class, message);
+                        if !self.unwind_to_handler(&exception) {
+                            return Err(self.uncaught_exception(&exception));
+                        }
+                    } else {
+                        return Err(e);
+                    }
+                }
                 // Exception Java (`athrow`): lan truyền qua exception table
                 // từng frame, match class hierarchy; không frame nào có handler
                 // → UncaughtException (không sập tiến trình).
@@ -88,6 +104,39 @@ impl Vm<'_> {
             }
         }
         Ok(top_return)
+    }
+
+    /// VM-created errors that have a corresponding bundled CLDC exception class.
+    /// `None` remains `InterpError`; native classlib `InterpError::Java` bypasses this.
+    fn vm_exception(e: &InterpError) -> Option<(&'static str, Option<String>)> {
+        match e {
+            InterpError::NullReference { pc } => Some((
+                "java/lang/NullPointerException",
+                Some(format!("null reference at pc {pc}")),
+            )),
+            InterpError::Arithmetic { message } => {
+                Some(("java/lang/ArithmeticException", Some(message.clone())))
+            }
+            InterpError::ArrayIndexOutOfBounds { index, length } => Some((
+                "java/lang/ArrayIndexOutOfBoundsException",
+                Some(format!("index {index} out of bounds for length {length}")),
+            )),
+            InterpError::NegativeArraySize { size } => Some((
+                "java/lang/NegativeArraySizeException",
+                Some(format!("negative array size {size}")),
+            )),
+            InterpError::ArrayStore { message } => {
+                Some(("java/lang/ArrayStoreException", Some(message.clone())))
+            }
+            InterpError::ClassCast { message } => {
+                Some(("java/lang/ClassCastException", Some(message.clone())))
+            }
+            InterpError::Monitor { message } => Some((
+                "java/lang/IllegalMonitorStateException",
+                Some(message.clone()),
+            )),
+            _ => None,
+        }
     }
 
     /// Lan truyền exception Java (`athrow`, issue #6) qua frame arena.
@@ -1089,19 +1138,6 @@ impl Vm<'_> {
         args: Vec<Value>,
         kind: InvokeKind,
     ) -> Result<PushOutcome, InterpError> {
-        // `java/lang/Object.<init>()V` shim no-op issue #5 giữ nguyên; KHÔNG
-        // thay bằng native registry. Không push frame.
-        if kind == InvokeKind::Special
-            && name == "<init>"
-            && named_class == "java/lang/Object"
-            && descriptor == "()V"
-            && self
-                .find_method("java/lang/Object", "<init>", "()V")
-                .is_none()
-        {
-            return Ok(PushOutcome::Native(None));
-        }
-
         let receiver = if kind == InvokeKind::Static {
             None
         } else {

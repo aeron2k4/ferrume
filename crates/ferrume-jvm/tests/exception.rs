@@ -229,7 +229,7 @@ fn handler_not_matching_class_falls_through_to_uncaught() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn athrow_null_is_null_reference_not_crash() {
+fn athrow_null_is_null_pointer_exception_not_crash() {
     let code = vec![op::ACONST_NULL, ATHROW];
     let bytes = class_with_run("T", None, code, vec![], 1, &[]);
     let mut loader = loader_with_class("T", bytes);
@@ -245,10 +245,13 @@ fn athrow_null_is_null_reference_not_crash() {
             ferrume_jvm::interpreter::InvokeKindKind::Virtual,
         )
         .unwrap_err();
-    assert!(
-        matches!(err, InterpError::NullReference { .. }),
-        "got {err}"
-    );
+    // issue #7: `athrow null` -> catchable java.lang.NullPointerException.
+    match err {
+        InterpError::UncaughtException { class, .. } => {
+            assert_eq!(class, "java/lang/NullPointerException", "got {class}");
+        }
+        other => panic!("got {other}"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -279,15 +282,15 @@ fn uncaught_exception_reports_class_no_crash() {
 }
 
 // ---------------------------------------------------------------------------
-// lỗi VM tự sinh KHÔNG catch được bằng exception table (giữ InterpError)
+// lỗi VM tự sinh issue #7 CATCH được bằng exception table
 // ---------------------------------------------------------------------------
 
 #[test]
-fn vm_generated_arithmetic_error_not_catchable() {
+fn vm_generated_arithmetic_error_catchable() {
     // run: iconst_1; iconst_0; idiv; pop; return — chia 0; table catch any.
     const IDIV: u8 = 0x6c;
     let code = vec![ICONST_1, op::ICONST_0, IDIV, op::POP, RETURN, RETURN];
-    // handler = pc 5 (return); nhưng lỗi VM tự sinh KHÔNG match table.
+    // handler = pc 5 (return); issue #7: ArithmeticException match table.
     let exc = vec![GenException {
         start_pc: 0,
         end_pc: 3,
@@ -298,27 +301,21 @@ fn vm_generated_arithmetic_error_not_catchable() {
     let mut loader = loader_with_class("T", bytes);
     let mut vm = Vm::new(&mut loader);
     let obj = vm.new_object("T").unwrap();
-    let err = vm
-        .invoke_virtual(
-            "T",
-            "run",
-            "()V",
-            obj,
-            vec![],
-            ferrume_jvm::interpreter::InvokeKindKind::Virtual,
-        )
-        .unwrap_err();
-    assert!(
-        matches!(err, InterpError::Arithmetic { .. }),
-        "VM error stays InterpError, got {err}"
-    );
+    // handler `return` -> Ok; issue #7 converts Arithmetic -> Java exception.
+    vm.invoke_virtual(
+        "T",
+        "run",
+        "()V",
+        obj,
+        vec![],
+        ferrume_jvm::interpreter::InvokeKindKind::Virtual,
+    )
+    .unwrap();
 }
 
 #[test]
-fn vm_generated_null_reference_not_catchable() {
-    // aload_0 replaced: null invoke... dùng array store null... đơn giản:
-    // null; invokevirtual không... dùng getfield null -> NullReference, table any.
-    // run: aconst_null; pop trick không; dùng arraylength null.
+fn vm_generated_null_reference_catchable() {
+    // null; arraylength -> NullPointerException; table catch any; handler return.
     const ARRAYLENGTH: u8 = 0xbe;
     let code = vec![op::ACONST_NULL, ARRAYLENGTH, op::POP, RETURN, RETURN];
     let exc = vec![GenException {
@@ -331,20 +328,15 @@ fn vm_generated_null_reference_not_catchable() {
     let mut loader = loader_with_class("T", bytes);
     let mut vm = Vm::new(&mut loader);
     let obj = vm.new_object("T").unwrap();
-    let err = vm
-        .invoke_virtual(
-            "T",
-            "run",
-            "()V",
-            obj,
-            vec![],
-            ferrume_jvm::interpreter::InvokeKindKind::Virtual,
-        )
-        .unwrap_err();
-    assert!(
-        matches!(err, InterpError::NullReference { .. }),
-        "got {err}"
-    );
+    vm.invoke_virtual(
+        "T",
+        "run",
+        "()V",
+        obj,
+        vec![],
+        ferrume_jvm::interpreter::InvokeKindKind::Virtual,
+    )
+    .unwrap();
 }
 
 // ---------------------------------------------------------------------------
