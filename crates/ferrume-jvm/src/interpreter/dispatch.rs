@@ -61,6 +61,7 @@ impl Vm<'_> {
     }
 
     /// A native callback executes only its own Java frames, preserving its caller.
+    /// Native callbacks may reenter Java without executing or consuming the caller.
     pub(super) fn execute_until(
         &mut self,
         base_depth: usize,
@@ -1218,7 +1219,7 @@ impl Vm<'_> {
     ///
     /// **Native method registry (issue #6):** method không có `Code` / `ACC_NATIVE`
     /// → tra registry theo `defining_class + name + descriptor` (fallback
-    /// `named_class`); native khớp → chạy đồng bộ, trả [`PushOutcome::Native`],
+    /// `named_class` khi chưa resolve được method); native khớp → chạy đồng bộ, trả [`PushOutcome::Native`],
     /// không push frame. Native **không được chặn VM**. Không khớp →
     /// [`InterpError::NoCode`].
     pub(super) fn push_call(
@@ -1255,12 +1256,10 @@ impl Vm<'_> {
         let defining_class = found
             .as_ref()
             .map_or_else(|| named_class.to_owned(), |(c, _)| c.clone());
-        if let Some(native) = self
-            .natives
-            .get(&defining_class, name, descriptor)
-            .or_else(|| self.natives.get(named_class, name, descriptor))
-        {
+        if let Some(native) = self.natives.get(&defining_class, name, descriptor) {
             // native method không được chặn VM: đồng bộ, trả ngay.
+            // Arguments have been popped from the Java caller. Preserve them
+            // across safe points in a reentrant callback, including exceptions.
             self.native_roots.push(args.clone());
             let result = native(self, &args);
             self.native_roots.pop();
@@ -2140,4 +2139,74 @@ fn newarray_kind(tcode: u8, pc: usize) -> Result<ArrayKind, InterpError> {
             });
         }
     })
+}
+
+#[cfg(test)]
+mod callback_tests {
+    use super::*;
+    use crate::classloader::ClassLoader;
+    use crate::classloader::classgen::{
+        ACC_PUBLIC, ACC_STATIC, ClassCode, ClassMethod, emit_class_with_methods,
+    };
+
+    #[test]
+    fn reentrant_java_return_and_exception_stop_at_native_caller() {
+        let mut loader = ClassLoader::with_bundled_system_lib();
+        loader.insert_system_class(
+            "Callback",
+            emit_class_with_methods(
+                "Callback",
+                Some("java/lang/Object"),
+                ACC_PUBLIC,
+                &[],
+                &[
+                    ClassMethod {
+                        name: "value".into(),
+                        descriptor: "()I".into(),
+                        access_flags: ACC_PUBLIC | ACC_STATIC,
+                        code: Some(ClassCode {
+                            max_stack: 1,
+                            max_locals: 0,
+                            code: vec![0x08, 0xac],
+                            exception_table: vec![],
+                        }),
+                    },
+                    ClassMethod {
+                        name: "fail".into(),
+                        descriptor: "()V".into(),
+                        access_flags: ACC_PUBLIC | ACC_STATIC,
+                        code: Some(ClassCode {
+                            max_stack: 1,
+                            max_locals: 0,
+                            code: vec![0x01, 0xbf],
+                            exception_table: vec![],
+                        }),
+                    },
+                ],
+            ),
+        );
+        let mut vm = Vm::new(&mut loader);
+        vm.frames.push(Frame::new(
+            "Callback".into(),
+            "caller".into(),
+            "()V".into(),
+            vec![0xb1],
+            vec![],
+            2,
+        ));
+        assert_eq!(
+            vm.invoke_static("Callback", "value", "()I", vec![])
+                .unwrap(),
+            Value::Int(5)
+        );
+        assert_eq!(vm.frames.len(), 1);
+        assert_eq!(vm.frames[0].pc, 0);
+        assert!(vm.frames[0].operand_stack.is_empty());
+        assert!(matches!(
+            vm.invoke_static("Callback", "fail", "()V", vec![]),
+            Err(InterpError::Java(_))
+        ));
+        assert_eq!(vm.frames.len(), 1);
+        assert_eq!(vm.frames[0].pc, 0);
+    }
 }

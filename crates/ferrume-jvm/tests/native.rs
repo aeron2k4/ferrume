@@ -187,3 +187,85 @@ fn object_init_issue7_real_method_no_shim() {
     )
     .unwrap();
 }
+
+#[test]
+fn native_payload_is_collected_with_owner_before_slot_reuse() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Payload(Rc<Cell<bool>>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    let mut loader = ClassLoader::with_bundled_system_lib();
+    let mut vm = Vm::new(&mut loader);
+    let object = vm.new_object("java/lang/Object").unwrap();
+    let reference = object.as_reference().unwrap().unwrap();
+    let dropped = Rc::new(Cell::new(false));
+    assert!(vm.attach_native(reference, Payload(dropped.clone())));
+    vm.retain_external_root(&object);
+    vm.collect_garbage();
+    assert!(!dropped.get());
+    vm.release_external_root(&object);
+    vm.collect_garbage();
+    assert!(dropped.get());
+    assert!(vm.native_object::<Payload>(reference).is_none());
+    let next = vm.new_object("java/lang/Object").unwrap();
+    assert!(
+        vm.native_object::<Payload>(next.as_reference().unwrap().unwrap())
+            .is_none()
+    );
+}
+
+#[test]
+fn base_native_does_not_replace_java_override() {
+    use ferrume_jvm::classloader::classgen::ClassCode;
+    let mut loader = ClassLoader::with_bundled_system_lib();
+    loader.insert_system_class(
+        "Base",
+        emit_class_with_methods(
+            "Base",
+            Some("java/lang/Object"),
+            ACC_PUBLIC,
+            &[],
+            &[ClassMethod {
+                name: "value".into(),
+                descriptor: "()I".into(),
+                access_flags: ACC_PUBLIC | ACC_NATIVE,
+                code: None,
+            }],
+        ),
+    );
+    loader.insert_system_class(
+        "Child",
+        emit_class_with_methods(
+            "Child",
+            Some("Base"),
+            ACC_PUBLIC,
+            &[],
+            &[ClassMethod {
+                name: "value".into(),
+                descriptor: "()I".into(),
+                access_flags: ACC_PUBLIC,
+                code: Some(ClassCode::simple(vec![0x08, 0xac])),
+            }],
+        ),
+    );
+    let mut vm = Vm::new(&mut loader);
+    vm.register_native("Base", "value", "()I", |_vm, _args| Ok(Value::Int(99)));
+    let receiver = vm.new_object("Child").unwrap();
+    assert_eq!(
+        vm.invoke_virtual(
+            "Base",
+            "value",
+            "()I",
+            receiver,
+            vec![],
+            ferrume_jvm::interpreter::InvokeKindKind::Virtual
+        )
+        .unwrap(),
+        Value::Int(5)
+    );
+}

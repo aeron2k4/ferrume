@@ -6,6 +6,11 @@ edition.workspace = true
 [dependencies]
 ferrume-core = { path = "../ferrume-core" }
 ferrume-jvm = { path = "../ferrume-jvm" }
+ferrume-gfx = { path = "../ferrume-gfx" }
+
+[dev-dependencies]
+png = "0.18"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true
