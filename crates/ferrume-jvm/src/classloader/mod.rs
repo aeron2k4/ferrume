@@ -250,6 +250,13 @@ impl ClassLoader {
         self.system.insert(name, bytes);
     }
 
+    /// Borrow a generated system class for tools that compile against this API.
+    /// Application JARs cannot replace these class definitions.
+    #[must_use]
+    pub fn system_class_bytes(&self, name: &str) -> Option<&[u8]> {
+        self.system.get(name)
+    }
+
     /// Bỏ JAR class ứng dụng.
     pub fn clear_application_jar(&mut self) {
         self.app = None;

@@ -44,8 +44,37 @@ fn run() -> Result<(), String> {
         // issue #6: chạy MIDlet Hello World headless, không mở cửa sổ.
         "run" => {
             let path = args.get(2).ok_or_else(|| usage(prog))?;
-            let class = args.get(3).map(String::as_str);
-            run_command(path, class)
+            let mut class = None;
+            let mut window = false;
+            let mut frame_limit = None;
+            let mut options = args[3..].iter();
+            while let Some(option) = options.next() {
+                match option.as_str() {
+                    "--window" => window = true,
+                    "--frames" => {
+                        let count = options
+                            .next()
+                            .ok_or("--frames requires a positive integer")?;
+                        frame_limit = Some(
+                            count
+                                .parse::<u64>()
+                                .ok()
+                                .filter(|&value| value > 0)
+                                .ok_or("--frames requires a positive integer")?,
+                        );
+                    }
+                    value if !value.starts_with('-') && class.is_none() => class = Some(value),
+                    value => return Err(format!("unknown run option '{value}'\n{}", usage(prog))),
+                }
+            }
+            if frame_limit.is_some() && !window {
+                return Err("--frames requires --window".into());
+            }
+            let options = window.then(|| ferrume_ui::WindowOptions {
+                frame_limit,
+                ..Default::default()
+            });
+            run_command(path, class, options)
         }
         "-h" | "--help" | "help" => {
             print!("{}", usage(prog));
@@ -57,7 +86,7 @@ fn run() -> Result<(), String> {
 
 fn usage(prog: &str) -> String {
     format!(
-        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class]   chạy MIDlet headless\n  {prog} help"
+        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window] [--frames N]   chạy MIDlet (mặc định headless)\n  {prog} help"
     )
 }
 
@@ -74,7 +103,12 @@ fn format_class_error(path: &str, e: &ClassFileError) -> String {
 }
 
 /// `ferrume-cli run <JAR|JAD|DIR|CLASS> [midlet-class]`: run one MIDlet headless.
-fn run_command(path: &str, class_arg: Option<&str>) -> Result<(), String> {
+/// Add `--window` for the winit/wgpu display and `--frames N` for a finite run.
+fn run_command(
+    path: &str,
+    class_arg: Option<&str>,
+    window: Option<ferrume_ui::WindowOptions>,
+) -> Result<(), String> {
     use ferrume_jvm::classloader::{AppJar, ClassLoader, SystemClassLib};
     use ferrume_jvm::interpreter::Vm;
     use ferrume_midp::{MidletDescriptor, MidletManager};
@@ -157,9 +191,24 @@ fn run_command(path: &str, class_arg: Option<&str>) -> Result<(), String> {
     let mut loader = ClassLoader::new(SystemClassLib::bundled());
     loader.set_application_jar_source(appjar);
     let mut vm = Vm::new(&mut loader);
-    MidletManager::new(descriptor)
-        .start(&mut vm)
-        .map_err(|e| e.to_string())
+    let mut manager = MidletManager::new(descriptor);
+    manager.start(&mut vm).map_err(|e| e.to_string())?;
+    let display = ferrume_midp::lcdui::DisplayHandle::from_vm(&vm)
+        .ok_or("MIDlet display was not installed")?;
+    if let Some(mut options) = window {
+        options.title = manager
+            .descriptor()
+            .attribute("MIDlet-Name")
+            .unwrap_or("FerruME")
+            .into();
+        let result = ferrume_ui::run(&mut vm, display, options);
+        let cleanup = manager.destroy(&mut vm, true).map_err(|e| e.to_string());
+        result.and(cleanup)
+    } else {
+        display
+            .pump(&mut vm, &mut ferrume_core::EventQueue::new(256))
+            .map_err(|e| e.to_string())
+    }
 }
 
 fn print_class_file(out: &mut impl Write, c: &ClassFile) -> std::io::Result<()> {
