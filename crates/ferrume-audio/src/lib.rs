@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -46,6 +46,8 @@ pub enum EnqueueResult {
 pub struct MixerStats {
     /// Number of commands accepted by the bounded queue.
     pub accepted_commands: u64,
+    /// Number of commands consumed by the mixer thread.
+    pub processed_commands: u64,
     /// Number of newest commands discarded because the queue was full.
     pub dropped_commands: u64,
     /// Number of malformed or unsupported sources rejected by the worker.
@@ -122,6 +124,7 @@ pub struct AudioMixer {
     stopped: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     output_stream: Option<cpal::Stream>,
+    output_buffer: Option<OutputBuffer>,
     has_output: bool,
 }
 
@@ -169,6 +172,7 @@ impl AudioMixer {
                 stopped,
                 worker: Some(worker),
                 output_stream: Some(output.stream),
+                output_buffer: Some(output.buffer),
                 has_output: true,
             },
             None => Self {
@@ -176,6 +180,7 @@ impl AudioMixer {
                 stopped,
                 worker: Some(worker),
                 output_stream: None,
+                output_buffer: None,
                 has_output: false,
             },
         }
@@ -198,6 +203,31 @@ impl AudioMixer {
     pub fn stats(&self) -> MixerStats {
         self.handle.stats()
     }
+
+    /// Wait on the host thread until queued commands and active playback finish.
+    /// This is for command-line hosts; VM native methods must use `MixerHandle`.
+    pub fn wait_until_idle(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let stats = self.stats();
+            let output_empty = self.output_buffer.as_ref().is_none_or(|buffer| {
+                buffer
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .is_empty()
+            });
+            if stats.accepted_commands == stats.processed_commands
+                && stats.active_voices == 0
+                && output_empty
+            {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 impl Default for AudioMixer {
@@ -219,6 +249,7 @@ impl Drop for AudioMixer {
 #[derive(Default)]
 struct Counters {
     accepted_commands: AtomicU64,
+    processed_commands: AtomicU64,
     dropped_commands: AtomicU64,
     decode_errors: AtomicU64,
     active_voices: AtomicUsize,
@@ -228,6 +259,7 @@ impl Counters {
     fn snapshot(&self) -> MixerStats {
         MixerStats {
             accepted_commands: self.accepted_commands.load(Ordering::Relaxed),
+            processed_commands: self.processed_commands.load(Ordering::Relaxed),
             dropped_commands: self.dropped_commands.load(Ordering::Relaxed),
             decode_errors: self.decode_errors.load(Ordering::Relaxed),
             active_voices: self.active_voices.load(Ordering::Relaxed),
@@ -335,16 +367,17 @@ fn write_output<T: Copy + Default>(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     for frame in output.chunks_mut(channels.max(1)) {
         let left = samples.pop_front().unwrap_or(0.0);
-        let right = if frame.len() > 1 {
-            samples.pop_front().unwrap_or(left)
-        } else {
-            left
-        };
+        let right = samples.pop_front().unwrap_or(left);
+        let frame_channels = frame.len();
         for (channel, sample) in frame.iter_mut().enumerate() {
-            let value = match channel {
-                0 => left,
-                1 => right,
-                _ => (left + right) * 0.5,
+            let value = if frame_channels == 1 {
+                (left + right) * 0.5
+            } else {
+                match channel {
+                    0 => left,
+                    1 => right,
+                    _ => (left + right) * 0.5,
+                }
             };
             *sample = convert(value);
         }
@@ -367,7 +400,7 @@ fn mixer_thread(
         while let Ok(command) = receiver.try_recv() {
             received = true;
             apply_command(command, sample_rate, &mut voices, &counters);
-            if stopped.load(Ordering::Acquire) {
+            if stopped.load(Ordering::Acquire) || !voices.is_empty() {
                 break;
             }
         }
@@ -444,6 +477,7 @@ fn apply_command(
     counters
         .active_voices
         .store(voices.len(), Ordering::Relaxed);
+    counters.processed_commands.fetch_add(1, Ordering::Relaxed);
 }
 
 fn decode(format: AudioFormat, data: &[u8], sample_rate: u32) -> Result<Vec<StereoFrame>, ()> {
@@ -552,5 +586,16 @@ mod tests {
             EnqueueResult::Queued
         );
         assert_eq!(handle.try_stop(1), EnqueueResult::Queued);
+    }
+
+    #[test]
+    fn mono_output_consumes_stereo_frames_and_downmixes() {
+        let buffer = Arc::new(Mutex::new(VecDeque::from([
+            0.25_f32, 0.75_f32, -0.5_f32, 0.5_f32,
+        ])));
+        let mut output = [0.0_f32; 2];
+        write_output(&mut output, 1, &buffer, |sample| sample);
+        assert_eq!(output, [0.5, 0.0]);
+        assert!(buffer.lock().expect("buffer lock").is_empty());
     }
 }

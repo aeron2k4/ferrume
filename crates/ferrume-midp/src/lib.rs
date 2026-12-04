@@ -1,7 +1,4 @@
-//! `ferrume-midp`: khung MIDP/LCDUI của FerruME.
-//!
-//! Phụ thuộc một chiều: `midp -> jvm/core`. Chưa có LCDUI;
-//! khung issue #1: chỉ API tối thiểu.
+//! MIDP runtime support, including non-blocking media playback natives.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -599,4 +596,14 @@ public class LifecycleMidlet extends MIDlet {
         let _ = std::fs::remove_dir_all(root);
         jar
     }
+}
+
+mod media;
+
+/// Name of this crate.
+pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
+
+/// Register bundled MIDP media classes and their native methods.
+pub fn register_audio_natives(vm: &mut ferrume_jvm::interpreter::Vm<'_>) {
+    media::register(vm);
 }

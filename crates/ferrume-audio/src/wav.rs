@@ -47,16 +47,17 @@ pub(super) fn decode(data: &[u8], output_rate: u32) -> Result<Vec<StereoFrame>, 
         return Err(());
     }
     let bytes_per_sample = usize::from(bits / 8);
-    if usize::from(block_align) != usize::from(channels) * bytes_per_sample {
+    let expected_align = usize::from(channels) * bytes_per_sample;
+    if usize::from(block_align) != expected_align || data.len() % expected_align != 0 {
         return Err(());
     }
-    let frame_count = data.len() / usize::from(block_align);
-    if frame_count == 0 || frame_count > input_rate as usize * MAX_AUDIO_SECONDS {
+    let frame_count = data.len() / expected_align;
+    if frame_count == 0 || frame_count as f64 / f64::from(input_rate) > MAX_AUDIO_SECONDS as f64 {
         return Err(());
     }
 
     let mut decoded = Vec::with_capacity(frame_count);
-    for frame in data.chunks_exact(usize::from(block_align)) {
+    for frame in data.chunks_exact(expected_align) {
         let mut channels_data = Vec::with_capacity(usize::from(channels));
         for sample in frame.chunks_exact(bytes_per_sample) {
             channels_data.push(decode_sample(sample, encoding, bits)?);
@@ -101,12 +102,12 @@ fn resample(
     input_rate: u32,
     output_rate: u32,
 ) -> Result<Vec<StereoFrame>, ()> {
-    let output_len = input
-        .len()
-        .checked_mul(output_rate as usize)
-        .and_then(|count| count.checked_div(input_rate as usize))
-        .filter(|count| *count <= output_rate as usize * MAX_AUDIO_SECONDS)
-        .ok_or(())?;
+    let output_len = input.len() as f64 * f64::from(output_rate) / f64::from(input_rate);
+    let max_output_len = f64::from(output_rate) * MAX_AUDIO_SECONDS as f64;
+    if !output_len.is_finite() || output_len > max_output_len || output_len > usize::MAX as f64 {
+        return Err(());
+    }
+    let output_len = output_len.floor() as usize;
     let mut output = Vec::with_capacity(output_len.max(1));
     for index in 0..output_len {
         let position = index as f64 * f64::from(input_rate) / f64::from(output_rate);

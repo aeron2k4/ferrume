@@ -74,6 +74,10 @@ pub struct Vm<'a> {
     frames: Vec<Frame>,
     /// Native method registry theo class + method + signature (issue #6).
     natives: NativeRegistry,
+    /// Optional audio command sender attached by the host runtime.
+    audio_mixer: Option<ferrume_audio::MixerHandle>,
+    /// Host-owned immutable audio data keyed by MIDP player source id.
+    audio_sources: BTreeMap<u64, (ferrume_audio::AudioFormat, std::sync::Arc<[u8]>)>,
     /// Bộ đếm monitor reentrant (khóa → số đang giữ). Đơn luồng.
     monitors: BTreeMap<MonitorKey, usize>,
     /// Snapshot frame cuối bị bỏ (để inspect).
@@ -145,6 +149,8 @@ impl<'a> Vm<'a> {
             heap: Heap::new(),
             frames: Vec::new(),
             natives: NativeRegistry::new(),
+            audio_mixer: None,
+            audio_sources: BTreeMap::new(),
             monitors: BTreeMap::new(),
             last_frame: None,
             current_thread: Value::Null,
@@ -830,6 +836,41 @@ impl<'a> Vm<'a> {
     #[must_use]
     pub fn native_object<T: 'static>(&self, owner: ObjRef) -> Option<&T> {
         self.native_objects.get(&owner)?.downcast_ref()
+    }
+
+    /// Attach the host audio mixer used by MIDP media natives.
+    pub fn set_audio_mixer(&mut self, mixer: ferrume_audio::MixerHandle) {
+        self.audio_mixer = Some(mixer);
+    }
+
+    /// Get the host audio mixer, if the runtime configured one.
+    #[must_use]
+    pub fn audio_mixer(&self) -> Option<&ferrume_audio::MixerHandle> {
+        self.audio_mixer.as_ref()
+    }
+
+    /// Store immutable media bytes outside the Java heap for native playback.
+    pub fn set_audio_source(
+        &mut self,
+        source_id: u64,
+        format: ferrume_audio::AudioFormat,
+        data: std::sync::Arc<[u8]>,
+    ) {
+        self.audio_sources.insert(source_id, (format, data));
+    }
+
+    /// Get a cloneable audio source for a non-blocking mixer command.
+    #[must_use]
+    pub fn audio_source(
+        &self,
+        source_id: u64,
+    ) -> Option<(ferrume_audio::AudioFormat, std::sync::Arc<[u8]>)> {
+        self.audio_sources.get(&source_id).cloned()
+    }
+
+    /// Remove media bytes when a MIDP player closes.
+    pub fn remove_audio_source(&mut self, source_id: u64) {
+        self.audio_sources.remove(&source_id);
     }
 
     // ------------------------------------------------------------------

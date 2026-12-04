@@ -563,6 +563,7 @@ dependencies = [
 name = "ferrume-jvm"
 version = "0.1.0"
 dependencies = [
+ "ferrume-audio",
  "ferrume-core",
  "zip",
 ]
@@ -571,6 +572,7 @@ dependencies = [
 name = "ferrume-midp"
 version = "0.1.0"
 dependencies = [
+ "ferrume-audio",
  "ferrume-core",
  "ferrume-gfx",
  "ferrume-jvm",
