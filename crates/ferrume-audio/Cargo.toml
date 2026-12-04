@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+cpal = "0.18"
 ferrume-core = { path = "../ferrume-core" }
 
 [lints]
