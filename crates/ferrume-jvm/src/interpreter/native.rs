@@ -158,7 +158,7 @@ pub fn minimal_native_class(name: &str) -> Option<Vec<u8>> {
 /// - `javax/microedition/midlet/MIDlet.pauseApp()V` no-op
 /// - `javax/microedition/midlet/MIDlet.destroyApp(Z)V` no-op
 /// - `java/io/PrintStream.println(Ljava/lang/String;)V` in log ra stdout
-///   (`java.lang.System.out`, CLDC 1.1 style; classlib đầy đủ issue #7)
+///   (`java.lang.System.out`; minimal shim native, classlib đầy đủ issue #7)
 pub fn register_minimal_natives(vm: &mut Vm<'_>) {
     // Nạp class skeleton tối thiểu (không classlib đầy đủ issue #7).
     for name in [MIDLET_CLASS, SYSTEM_CLASS, PRINT_STREAM_CLASS] {

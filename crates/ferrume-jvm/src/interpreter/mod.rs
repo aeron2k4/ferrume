@@ -325,8 +325,8 @@ impl<'a> Vm<'a> {
             .or_default()
             .extend(table);
 
-        // java/lang/System.out (CLDC 1.1): instance java/io/PrintStream.
-        // Minimal native #6; classlib đầy đủ issue #7.
+        // java/lang/System.out: instance java/io/PrintStream.
+        // Minimal native shim #6; classlib đầy đủ issue #7.
         if class_name == native::SYSTEM_CLASS {
             self.ensure_class(native::PRINT_STREAM_CLASS)?;
             let out = self
