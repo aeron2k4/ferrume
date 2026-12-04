@@ -31,6 +31,7 @@ pub mod frame;
 pub mod heap;
 pub mod native;
 pub mod opcode;
+pub mod scheduler;
 pub mod value;
 
 mod dispatch;
@@ -39,6 +40,7 @@ pub use error::InterpError;
 pub use frame::{Frame, MonitorKey};
 pub use heap::{Array, ArrayKind, Heap, HeapEntry, Object};
 pub use native::{NativeFn, NativeKey, NativeRegistry};
+pub use scheduler::VirtualClock;
 pub use value::{ObjRef, Value};
 
 use std::collections::BTreeMap;
@@ -80,6 +82,8 @@ pub struct Vm<'a> {
     gc_requested: bool,
     /// References held by host-side runtime managers.
     external_roots: Vec<ObjRef>,
+    /// Game time. Each VM instance owns one independent clock (#9).
+    clock: VirtualClock,
 }
 
 /// Kết quả một bước dispatch.
@@ -114,6 +118,7 @@ impl<'a> Vm<'a> {
             current_thread: Value::Null,
             gc_requested: false,
             external_roots: Vec::new(),
+            clock: VirtualClock::new(),
         };
         crate::classlib::register_natives(&mut vm);
         vm
@@ -128,6 +133,33 @@ impl<'a> Vm<'a> {
     /// Set synthetic current thread.
     pub fn set_current_thread(&mut self, thread: Value) {
         self.current_thread = thread;
+    }
+
+    /// Current virtual game time in milliseconds.
+    #[must_use]
+    pub fn virtual_time_millis(&self) -> u64 {
+        self.clock.now_millis()
+    }
+
+    /// Whether this VM's game clock is paused.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.clock.is_paused()
+    }
+
+    /// Pause this VM's game clock.
+    pub fn pause(&mut self) {
+        self.clock.pause();
+    }
+
+    /// Resume this VM's game clock.
+    pub fn resume(&mut self) {
+        self.clock.resume();
+    }
+
+    /// Advance virtual game time. Paused VMs consume no elapsed time.
+    pub fn advance_virtual_time(&mut self, millis: u64) -> u64 {
+        self.clock.advance(millis)
     }
 
     /// Heap.
