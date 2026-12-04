@@ -122,7 +122,9 @@ name = "ferrume-midp"
 version = "0.1.0"
 dependencies = [
  "ferrume-core",
+ "ferrume-gfx",
  "ferrume-jvm",
+ "png",
 ]
 
 [[package]]

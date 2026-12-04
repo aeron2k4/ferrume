@@ -338,4 +338,151 @@ impl Graphics {
         }
         Ok(())
     }
+
+    /// Fill a triangle after bounding its work by the destination clip.
+    pub fn fill_triangle(&self, image: &mut Image, points: [[i32; 2]; 3]) {
+        let points = points.map(|[x, y]| {
+            (
+                i64::from(x) + i64::from(self.tx),
+                i64::from(y) + i64::from(self.ty),
+            )
+        });
+        let cross = |a: (i64, i64), b: (i64, i64), p: (i64, i64)| {
+            i128::from(b.0 - a.0) * i128::from(p.1 - a.1)
+                - i128::from(b.1 - a.1) * i128::from(p.0 - a.0)
+        };
+        let min_x = points.iter().map(|p| p.0).min().unwrap();
+        let min_y = points.iter().map(|p| p.1).min().unwrap();
+        let max_x = points.iter().map(|p| p.0).max().unwrap();
+        let max_y = points.iter().map(|p| p.1).max().unwrap();
+        let region =
+            Rect::new(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1).intersect(self.clip);
+        let orientation = cross(points[0], points[1], points[2]).signum();
+        if orientation == 0 {
+            self.line(image, points[0].0, points[0].1, points[1].0, points[1].1);
+            self.line(image, points[1].0, points[1].1, points[2].0, points[2].1);
+            return;
+        }
+        for y in region.y..region.y + region.height {
+            for x in region.x..region.x + region.width {
+                if (0..3).all(|i| cross(points[i], points[(i + 1) % 3], (x, y)) * orientation >= 0)
+                {
+                    self.put(image, x, y, self.color | 0xff00_0000);
+                }
+            }
+        }
+    }
+
+    /// Draw or fill an elliptical arc. Angles are counter-clockwise from east.
+    pub fn arc(&self, image: &mut Image, bounds: [i32; 4], angles: [i32; 2], fill: bool) {
+        let [x, y, width, height] = bounds;
+        if width < 0 || height < 0 || (fill && (width == 0 || height == 0)) || angles[1] == 0 {
+            return;
+        }
+        let x = i64::from(x) + i64::from(self.tx);
+        let y = i64::from(y) + i64::from(self.ty);
+        let cx = x as f64 + f64::from(width) / 2.0;
+        let cy = y as f64 + f64::from(height) / 2.0;
+        let rx = (f64::from(width) / 2.0).max(0.5);
+        let ry = (f64::from(height) / 2.0).max(0.5);
+        let region = Rect::new(
+            x,
+            y,
+            i64::from(width) + i64::from(!fill),
+            i64::from(height) + i64::from(!fill),
+        )
+        .intersect(self.clip);
+        let start = f64::from(angles[0]).rem_euclid(360.0);
+        let sweep = f64::from(angles[1]);
+        for py in region.y..region.y + region.height {
+            for px in region.x..region.x + region.width {
+                let offset = if fill { 0.5 } else { 0.0 };
+                let nx = (px as f64 + offset - cx) / rx;
+                let ny = (cy - py as f64 - offset) / ry;
+                let distance = nx * nx + ny * ny;
+                let angle = ny.atan2(nx).to_degrees().rem_euclid(360.0);
+                let inside_angle = sweep.abs() >= 360.0
+                    || if sweep > 0.0 {
+                        (angle - start).rem_euclid(360.0) <= sweep
+                    } else {
+                        (start - angle).rem_euclid(360.0) <= -sweep
+                    };
+                let edge = if fill {
+                    distance <= 1.0
+                } else {
+                    // A one-pixel shell around the mathematical ellipse.
+                    let outer = ((px as f64 - cx).abs() - 0.5).max(0.0).powi(2) / (rx * rx)
+                        + ((py as f64 - cy).abs() - 0.5).max(0.0).powi(2) / (ry * ry);
+                    let inner = ((px as f64 - cx).abs() + 0.5).powi(2) / (rx * rx)
+                        + ((py as f64 - cy).abs() + 0.5).powi(2) / (ry * ry);
+                    outer <= 1.0 && inner >= 1.0
+                };
+                if edge && inside_angle && (fill || !self.dotted || (px + py) % 2 == 0) {
+                    self.put(image, px, py, self.color | 0xff00_0000);
+                }
+            }
+        }
+    }
+
+    /// Draw or fill a rectangle with elliptical corner diameters.
+    pub fn round_rect(&self, image: &mut Image, bounds: [i32; 4], arcs: [i32; 2], fill: bool) {
+        let [x, y, width, height] = bounds;
+        if width < 0 || height < 0 || (fill && (width == 0 || height == 0)) {
+            return;
+        }
+        let x = i64::from(x) + i64::from(self.tx);
+        let y = i64::from(y) + i64::from(self.ty);
+        let width = f64::from(width);
+        let height = f64::from(height);
+        let rx = (f64::from(arcs[0]).abs().min(width) / 2.0).max(0.0);
+        let ry = (f64::from(arcs[1]).abs().min(height) / 2.0).max(0.0);
+        let inside = |px: f64, py: f64| {
+            if px < 0.0 || py < 0.0 || px > width || py > height {
+                return false;
+            }
+            if rx == 0.0 || ry == 0.0 {
+                return true;
+            }
+            let dx = if px < rx {
+                (px - rx) / rx
+            } else if px > width - rx {
+                (px - width + rx) / rx
+            } else {
+                0.0
+            };
+            let dy = if py < ry {
+                (py - ry) / ry
+            } else if py > height - ry {
+                (py - height + ry) / ry
+            } else {
+                0.0
+            };
+            dx * dx + dy * dy <= 1.0
+        };
+        let region = Rect::new(
+            x,
+            y,
+            width as i64 + i64::from(!fill),
+            height as i64 + i64::from(!fill),
+        )
+        .intersect(self.clip);
+        for py in region.y..region.y + region.height {
+            for px in region.x..region.x + region.width {
+                let dx = (px - x) as f64;
+                let dy = (py - y) as f64;
+                let hit = if fill {
+                    inside(dx + 0.5, dy + 0.5)
+                } else {
+                    inside(dx, dy)
+                        && (!inside(dx - 1.0, dy)
+                            || !inside(dx + 1.0, dy)
+                            || !inside(dx, dy - 1.0)
+                            || !inside(dx, dy + 1.0))
+                };
+                if hit && (fill || !self.dotted || (px + py) % 2 == 0) {
+                    self.put(image, px, py, self.color | 0xff00_0000);
+                }
+            }
+        }
+    }
 }

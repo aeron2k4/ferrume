@@ -43,7 +43,8 @@ pub use native::{NativeFn, NativeKey, NativeRegistry};
 pub use scheduler::{ThreadId, ThreadStatus, VirtualClock};
 pub use value::{ObjRef, Value};
 
-use std::collections::BTreeMap;
+use std::any::{Any, TypeId};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::classfile::attribute::AttributeKind;
 use crate::classfile::{ClassFile, CpEntry, MethodInfo};
@@ -105,6 +106,10 @@ pub struct Vm<'a> {
     native_roots: Vec<Vec<Value>>,
     /// Monitor owner per instance. `monitors` remains the public reentrant count.
     monitor_owners: BTreeMap<MonitorKey, ThreadId>,
+    /// Per-VM host services, independent of higher-level crates.
+    native_state: HashMap<TypeId, Box<dyn Any>>,
+    /// Host payloads follow the lifetime of their Java owner through GC.
+    native_objects: BTreeMap<ObjRef, Box<dyn Any>>,
 }
 
 struct GreenThread {
@@ -156,6 +161,8 @@ impl<'a> Vm<'a> {
             turn_instructions_left: 0,
             native_roots: Vec::new(),
             monitor_owners: BTreeMap::new(),
+            native_state: HashMap::new(),
+            native_objects: BTreeMap::new(),
         };
         crate::classlib::register_natives(&mut vm);
         vm
@@ -638,6 +645,8 @@ impl<'a> Vm<'a> {
             !matches!(entry.status, ThreadStatus::Terminated)
                 || matches!(&entry.object, Value::Reference(reference) if self.heap.get(*reference).is_some())
         });
+        self.native_objects
+            .retain(|reference, _| self.heap.get(*reference).is_some());
     }
 
     /// Keep a host-owned object alive across VM calls and safe points.
@@ -793,6 +802,34 @@ impl<'a> Vm<'a> {
     /// Đăng ký native method theo class + method + signature.
     pub fn register_native(&mut self, class: &str, name: &str, descriptor: &str, native: NativeFn) {
         self.natives.register(class, name, descriptor, native);
+    }
+
+    /// Store a host service without introducing a dependency on its crate.
+    /// Java references inside services must be retained as external GC roots.
+    pub fn set_native_state<T: 'static>(&mut self, state: T) {
+        self.native_state.insert(TypeId::of::<T>(), Box::new(state));
+    }
+
+    /// Get a previously installed host service.
+    #[must_use]
+    pub fn native_state<T: 'static>(&self) -> Option<&T> {
+        self.native_state.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
+    /// Attach host data to a live Java object. It is dropped when GC reclaims
+    /// that object. References within the payload are not implicit GC roots.
+    pub fn attach_native<T: 'static>(&mut self, owner: ObjRef, data: T) -> bool {
+        if self.heap.get(owner).is_none() {
+            return false;
+        }
+        self.native_objects.insert(owner, Box::new(data));
+        true
+    }
+
+    /// Borrow host data belonging to a Java object.
+    #[must_use]
+    pub fn native_object<T: 'static>(&self, owner: ObjRef) -> Option<&T> {
+        self.native_objects.get(&owner)?.downcast_ref()
     }
 
     // ------------------------------------------------------------------

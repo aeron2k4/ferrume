@@ -187,3 +187,34 @@ fn object_init_issue7_real_method_no_shim() {
     )
     .unwrap();
 }
+
+#[test]
+fn native_payload_is_collected_with_owner_before_slot_reuse() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Payload(Rc<Cell<bool>>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    let mut loader = ClassLoader::with_bundled_system_lib();
+    let mut vm = Vm::new(&mut loader);
+    let object = vm.new_object("java/lang/Object").unwrap();
+    let reference = object.as_reference().unwrap().unwrap();
+    let dropped = Rc::new(Cell::new(false));
+    assert!(vm.attach_native(reference, Payload(dropped.clone())));
+    vm.retain_external_root(&object);
+    vm.collect_garbage();
+    assert!(!dropped.get());
+    vm.release_external_root(&object);
+    vm.collect_garbage();
+    assert!(dropped.get());
+    assert!(vm.native_object::<Payload>(reference).is_none());
+    let next = vm.new_object("java/lang/Object").unwrap();
+    assert!(
+        vm.native_object::<Payload>(next.as_reference().unwrap().unwrap())
+            .is_none()
+    );
+}

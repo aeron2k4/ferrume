@@ -126,3 +126,42 @@ fn text_metrics_baseline_and_clipping_agree() {
     assert_eq!(font.chars_width(&text), 4 * font.char_width(77));
     assert!(g.draw_chars(&mut clipped, &text, 0, 0, 4 | 2).is_err());
 }
+
+#[test]
+fn every_shape_and_image_obeys_clip_after_translation() {
+    let source = Image::from_argb(16, 16, &[0x8000ff00; 256], true).unwrap();
+    for operation in 0..9 {
+        let mut full = Image::new(24, 24).unwrap();
+        let mut clipped = full.clone();
+        let render = |g: &Graphics, target: &mut Image| match operation {
+            0 => g.fill_triangle(target, [[-4, -2], [19, 2], [8, 23]]),
+            1 => g.arc(target, [-3, -2, 25, 21], [-30, 270], false),
+            2 => g.arc(target, [-3, -2, 25, 21], [-30, -270], true),
+            3 => g.round_rect(target, [-3, -2, 25, 21], [12, 8], false),
+            4 => g.round_rect(target, [-3, -2, 25, 21], [12, 8], true),
+            5 => g.draw_rect(target, -3, -2, 25, 21),
+            6 => g.draw_image(target, &source, 8, 8, 1 | 2).unwrap(),
+            7 => g.draw_chars(target, &[65, 66, 67], -2, 3, 0).unwrap(),
+            _ => g.fill_rect(target, -3, -2, 25, 21),
+        };
+        let mut g = Graphics::new(24, 24);
+        g.translate(2, 3);
+        render(&g, &mut full);
+        g.set_clip(4, 2, 9, 11);
+        render(&g, &mut clipped);
+        for y in 0..24 {
+            for x in 0..24 {
+                let expected = if (6..15).contains(&x) && (5..16).contains(&y) {
+                    full.pixel(x, y)
+                } else {
+                    Some(0xffffffff)
+                };
+                assert_eq!(
+                    clipped.pixel(x, y),
+                    expected,
+                    "operation={operation}, ({x},{y})"
+                );
+            }
+        }
+    }
+}

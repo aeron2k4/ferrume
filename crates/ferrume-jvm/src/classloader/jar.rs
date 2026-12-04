@@ -20,6 +20,8 @@ pub struct AppJar {
     source: String,
     /// `META-INF/MANIFEST.MF` raw nếu có (MIDlet-1...).
     manifest: Option<String>,
+    /// Application resource bytes, indexed without filesystem access at runtime.
+    resources: BTreeMap<String, Vec<u8>>,
 }
 
 impl AppJar {
@@ -48,6 +50,7 @@ impl AppJar {
         let source = root.display().to_string();
         let mut entries = BTreeMap::new();
         let mut manifest = None;
+        let mut resources = BTreeMap::new();
         let mut stack = vec![root.to_owned()];
         while let Some(dir) = stack.pop() {
             let read = std::fs::read_dir(&dir).map_err(|e| LoaderError::Jar {
@@ -73,6 +76,11 @@ impl AppJar {
                     continue;
                 }
                 if !rel.ends_with(".class") {
+                    let bytes = std::fs::read(&p).map_err(|e| LoaderError::Jar {
+                        source: source.clone(),
+                        message: e.to_string(),
+                    })?;
+                    resources.insert(rel, bytes);
                     continue;
                 }
                 let class_key = rel.trim_end_matches(".class").to_owned();
@@ -90,6 +98,7 @@ impl AppJar {
             entries,
             source,
             manifest,
+            resources,
         })
     }
 
@@ -97,6 +106,20 @@ impl AppJar {
     #[must_use]
     pub fn class_entry(&self, name: &str) -> Option<&[u8]> {
         self.entries.get(name).map(Vec::as_slice)
+    }
+
+    /// Application resource addressed from the root of the JAR.
+    #[must_use]
+    pub fn resource(&self, name: &str) -> Option<&[u8]> {
+        self.resources
+            .get(name.strip_prefix('/').unwrap_or(name))
+            .map(Vec::as_slice)
+    }
+
+    /// Add in-memory application data, primarily for generated applications.
+    pub fn insert_resource(&mut self, name: &str, bytes: Vec<u8>) {
+        self.resources
+            .insert(name.trim_start_matches('/').to_owned(), bytes);
     }
 
     /// Class ứng dụng có trong JAR không.
@@ -143,6 +166,7 @@ impl AppJar {
 
         let mut entries = BTreeMap::new();
         let mut manifest = None;
+        let mut resources = BTreeMap::new();
         for i in 0..archive.len() {
             let mut file = archive.by_index(i).map_err(|e| LoaderError::Jar {
                 source: source.clone(),
@@ -163,6 +187,12 @@ impl AppJar {
                 continue;
             }
             if !name.ends_with(".class") {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).map_err(|e| LoaderError::Jar {
+                    source: source.clone(),
+                    message: e.to_string(),
+                })?;
+                resources.insert(name, bytes);
                 continue;
             }
             if name.starts_with("META-INF/") {
@@ -184,6 +214,7 @@ impl AppJar {
             entries,
             source,
             manifest,
+            resources,
         })
     }
 }

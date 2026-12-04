@@ -10,6 +10,8 @@ use ferrume_jvm::classloader::AppJar;
 use ferrume_jvm::interpreter::native;
 use ferrume_jvm::interpreter::{InvokeKindKind, Value, Vm};
 
+pub mod lcdui;
+
 /// MIDlet metadata merged from JAR manifest and optional JAD properties.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MidletDescriptor {

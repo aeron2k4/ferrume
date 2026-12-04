@@ -238,6 +238,12 @@ impl ClassLoader {
         self.app = Some(jar);
     }
 
+    /// Resource bytes from the installed application JAR; never reads host files.
+    #[must_use]
+    pub fn application_resource(&self, name: &str) -> Option<&[u8]> {
+        self.app.as_ref()?.resource(name)
+    }
+
     /// Thêm/ghi đè class hệ thống tầng 1 (native shim tối thiểu, không
     /// classlib đầy đủ issue #7). `bytes` class file hợp lệ.
     pub fn insert_system_class(&mut self, name: &str, bytes: Vec<u8>) {
