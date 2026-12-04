@@ -41,6 +41,12 @@ fn run() -> Result<(), String> {
             let path = args.get(2).ok_or_else(|| usage(prog))?;
             classfile_command(path)
         }
+        // issue #6: chạy MIDlet Hello World headless, không mở cửa sổ.
+        "run" => {
+            let path = args.get(2).ok_or_else(|| usage(prog))?;
+            let class = args.get(3).map(String::as_str);
+            run_command(path, class)
+        }
         "-h" | "--help" | "help" => {
             print!("{}", usage(prog));
             Ok(())
@@ -50,7 +56,9 @@ fn run() -> Result<(), String> {
 }
 
 fn usage(prog: &str) -> String {
-    format!("Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} help")
+    format!(
+        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|DIR|CLASS> [midlet-class]   chạy MIDlet headless (issue #6)\n  {prog} help"
+    )
 }
 
 fn classfile_command(path: &str) -> Result<(), String> {
@@ -63,6 +71,79 @@ fn classfile_command(path: &str) -> Result<(), String> {
 
 fn format_class_error(path: &str, e: &ClassFileError) -> String {
     format!("'{path}': class file error: {e}")
+}
+
+/// `ferrume-cli run <JAR|DIR|CLASS> [midlet-class]`: chạy MIDlet **headless**
+/// (không mở cửa sổ). Nạp app tầng 2, đăng ký **native tối thiểu** issue #6
+/// (không classlib đầy đủ #7), `new` + `<init>` + `startApp`.
+///
+/// MIDlet class: arg tường minh, hoặc manifest `MIDlet-1`, hoặc (class đơn)
+/// tên class. **Không sập tiến trình**: lỗi trả `Err`, kể cả
+/// [`ferrume_jvm::interpreter::InterpError::UncaughtException`].
+fn run_command(path: &str, class_arg: Option<&str>) -> Result<(), String> {
+    use ferrume_jvm::classloader::{AppJar, ClassLoader, SystemClassLib};
+    use ferrume_jvm::interpreter::native;
+    use ferrume_jvm::interpreter::{InvokeKindKind, Value, Vm};
+
+    let p = std::path::Path::new(path);
+    let appjar = if p.is_dir() {
+        AppJar::from_dir(p).map_err(|e| e.to_string())?
+    } else if matches!(
+        p.extension().and_then(|s| s.to_str()),
+        Some("jar") | Some("zip")
+    ) {
+        AppJar::open(p).map_err(|e| e.to_string())?
+    } else {
+        // class đơn.
+        let bytes = std::fs::read(p).map_err(|e| format!("cannot read '{path}': {e}"))?;
+        let class = ClassFile::parse(&bytes).map_err(|e| format_class_error(path, &e))?;
+        let name = class
+            .this_class_name()
+            .map_err(|e| e.to_string())?
+            .to_string();
+        let mut jar = AppJar::default();
+        jar.insert(&name, bytes);
+        jar
+    };
+
+    let manifest_midlet = appjar.midlet_class_from_manifest();
+    let midlet_class = class_arg
+        .map(|s| s.trim().replace('.', "/"))
+        .filter(|s| !s.is_empty())
+        .or(manifest_midlet)
+        // class đơn không manifest: dùng class duy nhất trong appjar.
+        .or_else(|| appjar.class_names().next().map(str::to_owned))
+        .ok_or_else(|| {
+            "cannot determine MIDlet class (pass it as arg or set MIDlet-1)".to_owned()
+        })?;
+
+    let mut loader = ClassLoader::new(SystemClassLib::bundled());
+    loader.set_application_jar_source(appjar);
+    let mut vm = Vm::new(&mut loader);
+    native::register_minimal_natives(&mut vm);
+
+    let obj = vm.new_object(&midlet_class).map_err(|e| e.to_string())?;
+    // `<init>` (constructor; native no-op nếu app không có `<init>`).
+    vm.invoke_virtual(
+        &midlet_class,
+        "<init>",
+        "()V",
+        obj.clone(),
+        Vec::<Value>::new(),
+        InvokeKindKind::Special,
+    )
+    .map_err(|e| e.to_string())?;
+    // lifecycle MIDlet `startApp`.
+    vm.invoke_virtual(
+        &midlet_class,
+        "startApp",
+        "()V",
+        obj,
+        Vec::<Value>::new(),
+        InvokeKindKind::Virtual,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn print_class_file(out: &mut impl Write, c: &ClassFile) -> std::io::Result<()> {

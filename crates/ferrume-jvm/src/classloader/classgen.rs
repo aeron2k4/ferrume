@@ -7,8 +7,14 @@
 
 /// `ACC_PUBLIC`.
 pub const ACC_PUBLIC: u16 = 0x0001;
+/// `ACC_PROTECTED`.
+pub const ACC_PROTECTED: u16 = 0x0004;
+/// `ACC_STATIC`.
+pub const ACC_STATIC: u16 = 0x0008;
 /// `ACC_SUPER`.
 pub const ACC_SUPER: u16 = 0x0020;
+/// `ACC_NATIVE` (không có `Code`; chạy qua native registry issue #6).
+pub const ACC_NATIVE: u16 = 0x0100;
 /// `ACC_STATIC` (cho `<clinit>`).
 const ACC_STATIC_METHOD: u16 = 0x0008;
 
@@ -48,11 +54,103 @@ impl MinimalClass {
 /// Sinh bytes class file hợp lệ tối thiểu.
 #[must_use]
 pub fn emit_minimal_class(spec: &MinimalClass) -> Vec<u8> {
+    let mut methods = Vec::new();
+    // <clinit> method (tùy chọn).
+    if let Some(code) = &spec.clinit_code {
+        methods.push(ClassMethod {
+            name: CLINIT_NAME.to_owned(),
+            descriptor: CLINIT_DESCRIPTOR.to_owned(),
+            access_flags: ACC_STATIC_METHOD,
+            code: Some(ClassCode::simple(code.clone())),
+        });
+    }
+    emit_class_with_methods(
+        &spec.name,
+        spec.super_name.as_deref(),
+        spec.access_flags,
+        &[],
+        &methods,
+    )
+}
+
+/// Field trong class sinh tự động.
+#[derive(Clone, Debug)]
+pub struct ClassField {
+    /// Tên field.
+    pub name: String,
+    /// Field descriptor.
+    pub descriptor: String,
+    /// Access flags.
+    pub access_flags: u16,
+}
+
+/// Method trong class sinh tự động.
+#[derive(Clone, Debug)]
+pub struct ClassMethod {
+    /// Tên method.
+    pub name: String,
+    /// Method descriptor.
+    pub descriptor: String,
+    /// Access flags.
+    pub access_flags: u16,
+    /// Bytecode `Code`; `None` = method `native`/`abstract` không có Code.
+    pub code: Option<ClassCode>,
+}
+
+/// Nội dung `Code` attribute cho method sinh tự động.
+#[derive(Clone, Debug, Default)]
+pub struct ClassCode {
+    /// `max_stack`.
+    pub max_stack: u16,
+    /// `max_locals`.
+    pub max_locals: u16,
+    /// Bytecode raw.
+    pub code: Vec<u8>,
+    /// `exception_table` (JVMS §4.7.3); sinh CONSTANT_Class cho catch type.
+    pub exception_table: Vec<GenException>,
+}
+
+/// `exception_table` entry khi sinh class file: catch type = **tên class**
+/// (`a/b/C`) thay vì CP index; `None` = 0 = any (`finally`).
+#[derive(Clone, Debug)]
+pub struct GenException {
+    /// `start_pc`.
+    pub start_pc: u16,
+    /// `end_pc` (exclusive).
+    pub end_pc: u16,
+    /// `handler_pc`.
+    pub handler_pc: u16,
+    /// Tên class catch (`a/b/C`); `None` = any.
+    pub catch_type: Option<String>,
+}
+
+impl ClassCode {
+    /// Code đơn giản không exception table; `max_stack`/`max_locals` tối thiểu.
+    #[must_use]
+    pub fn simple(code: Vec<u8>) -> Self {
+        Self {
+            max_stack: 1,
+            max_locals: 1,
+            code,
+            exception_table: Vec::new(),
+        }
+    }
+}
+
+/// Sinh class file hợp lệ với field + method tùy chọn (native không có `Code`).
+#[must_use]
+pub fn emit_class_with_methods(
+    name: &str,
+    super_name: Option<&str>,
+    access_flags: u16,
+    fields: &[ClassField],
+    methods: &[ClassMethod],
+) -> Vec<u8> {
     let mut cp = CpBuilder::new();
 
-    let name_utf = cp.utf8(&spec.name);
+    let name_utf = cp.utf8(name);
     let this_class = cp.class(name_utf);
-    let super_class = match &spec.super_name {
+    let super_class = match super_name {
         Some(super_name) => {
             let super_utf = cp.utf8(super_name);
             cp.class(super_utf)
@@ -60,18 +158,58 @@ pub fn emit_minimal_class(spec: &MinimalClass) -> Vec<u8> {
         None => 0,
     };
 
-    // <clinit> method (tùy chọn).
-    let mut methods = Vec::new();
-    if let Some(code) = &spec.clinit_code {
-        let clinit_name = cp.utf8(CLINIT_NAME);
-        let clinit_desc = cp.utf8(CLINIT_DESCRIPTOR);
-        let code_attr_name = cp.utf8(ATTR_CODE);
-        methods.push(MethodOut {
-            access_flags: ACC_STATIC_METHOD,
-            name_index: clinit_name,
-            descriptor_index: clinit_desc,
-            code_attr_name,
-            code: code.clone(),
+    // fields
+    let mut field_out = Vec::new();
+    for f in fields {
+        let name_index = cp.utf8(&f.name);
+        let descriptor_index = cp.utf8(&f.descriptor);
+        field_out.push(FieldOut {
+            access_flags: f.access_flags,
+            name_index,
+            descriptor_index,
+        });
+    }
+
+    // methods
+    let mut method_out = Vec::new();
+    let code_attr_name = cp.utf8(ATTR_CODE);
+    for m in methods {
+        let name_index = cp.utf8(&m.name);
+        let descriptor_index = cp.utf8(&m.descriptor);
+        let code = m.code.clone().map(|c| {
+            // exception table: catch type tên class → CONSTANT_Class CP index.
+            let exception_table = c
+                .exception_table
+                .iter()
+                .map(|e| {
+                    let catch_type = match &e.catch_type {
+                        None => 0,
+                        Some(name) => {
+                            let n = cp.utf8(name);
+                            cp.class(n)
+                        }
+                    };
+                    crate::classfile::attribute::ExceptionHandler {
+                        start_pc: e.start_pc,
+                        end_pc: e.end_pc,
+                        handler_pc: e.handler_pc,
+                        catch_type,
+                    }
+                })
+                .collect();
+            MethodCodeOut {
+                max_stack: c.max_stack,
+                max_locals: c.max_locals,
+                code: c.code,
+                exception_table,
+                code_attr_name,
+            }
+        });
+        method_out.push(MethodOut {
+            access_flags: m.access_flags,
+            name_index,
+            descriptor_index,
+            code,
         });
     }
 
@@ -92,30 +230,67 @@ pub fn emit_minimal_class(spec: &MinimalClass) -> Vec<u8> {
         entry.write(&mut out);
     }
     // class header
-    out.extend_from_slice(&spec.access_flags.to_be_bytes());
+    out.extend_from_slice(&access_flags.to_be_bytes());
     out.extend_from_slice(&this_class.to_be_bytes());
     out.extend_from_slice(&super_class.to_be_bytes());
     out.extend_from_slice(&0u16.to_be_bytes()); // interfaces_count
-    out.extend_from_slice(&0u16.to_be_bytes()); // fields_count
-    // methods
+    // fields
     out.extend_from_slice(
-        &u16::try_from(methods.len())
+        &u16::try_from(field_out.len())
             .unwrap_or(u16::MAX)
             .to_be_bytes(),
     );
-    for m in &methods {
+    for f in &field_out {
+        f.write(&mut out);
+    }
+    // methods
+    out.extend_from_slice(
+        &u16::try_from(method_out.len())
+            .unwrap_or(u16::MAX)
+            .to_be_bytes(),
+    );
+    for m in &method_out {
         m.write(&mut out);
     }
     out.extend_from_slice(&0u16.to_be_bytes()); // class attributes_count
     out
 }
 
+/// Sinh class native tối thiểu: mọi method `ACC_NATIVE`, không `Code`, không field.
+/// Chạy qua native registry (issue #6); không copy classlib Java.
+#[must_use]
+pub fn emit_native_class(name: &str, super_name: Option<&str>, methods: &[ClassMethod]) -> Vec<u8> {
+    emit_class_with_methods(name, super_name, ACC_PUBLIC | ACC_SUPER, &[], methods)
+}
+
+struct FieldOut {
+    access_flags: u16,
+    name_index: u16,
+    descriptor_index: u16,
+}
+
+impl FieldOut {
+    fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.access_flags.to_be_bytes());
+        out.extend_from_slice(&self.name_index.to_be_bytes());
+        out.extend_from_slice(&self.descriptor_index.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes()); // attributes_count
+    }
+}
+
+struct MethodCodeOut {
+    max_stack: u16,
+    max_locals: u16,
+    code: Vec<u8>,
+    exception_table: Vec<crate::classfile::attribute::ExceptionHandler>,
+    code_attr_name: u16,
+}
+
 struct MethodOut {
     access_flags: u16,
     name_index: u16,
     descriptor_index: u16,
-    code_attr_name: u16,
-    code: Vec<u8>,
+    code: Option<MethodCodeOut>,
 }
 
 impl MethodOut {
@@ -123,22 +298,38 @@ impl MethodOut {
         out.extend_from_slice(&self.access_flags.to_be_bytes());
         out.extend_from_slice(&self.name_index.to_be_bytes());
         out.extend_from_slice(&self.descriptor_index.to_be_bytes());
-        out.extend_from_slice(&1u16.to_be_bytes()); // attributes_count = 1 (Code)
-        // Code attribute
-        out.extend_from_slice(&self.code_attr_name.to_be_bytes());
-        let code_len = u32::try_from(self.code.len()).unwrap_or(u32::MAX);
-        // attribute_length = 2+2+4 + code_len + 2 + 2
-        let attr_len = 2 + 2 + 4 + code_len + 2 + 2;
-        out.extend_from_slice(&attr_len.to_be_bytes());
-        out.extend_from_slice(&0u16.to_be_bytes()); // max_stack
-        out.extend_from_slice(&0u16.to_be_bytes()); // max_locals
-        out.extend_from_slice(&code_len.to_be_bytes()); // code_length
-        out.extend_from_slice(&self.code);
-        out.extend_from_slice(&0u16.to_be_bytes()); // exception_table_length
-        out.extend_from_slice(&0u16.to_be_bytes()); // code attributes_count
+        match &self.code {
+            // method `native`/`abstract`: không có `Code` attribute.
+            None => out.extend_from_slice(&0u16.to_be_bytes()), // attributes_count
+            Some(c) => {
+                out.extend_from_slice(&1u16.to_be_bytes()); // attributes_count = 1 (Code)
+                // Code attribute
+                out.extend_from_slice(&c.code_attr_name.to_be_bytes());
+                let code_len = u32::try_from(c.code.len()).unwrap_or(u32::MAX);
+                let exc_len = u32::try_from(c.exception_table.len()).unwrap_or(u32::MAX);
+                // attribute_length = 2+2+4 + code_len + 2 + exc*8 + 2
+                let attr_len = 2 + 2 + 4 + code_len + 2 + exc_len * 8 + 2;
+                out.extend_from_slice(&attr_len.to_be_bytes());
+                out.extend_from_slice(&c.max_stack.to_be_bytes());
+                out.extend_from_slice(&c.max_locals.to_be_bytes());
+                out.extend_from_slice(&code_len.to_be_bytes()); // code_length
+                out.extend_from_slice(&c.code);
+                out.extend_from_slice(
+                    &u16::try_from(c.exception_table.len())
+                        .unwrap_or(u16::MAX)
+                        .to_be_bytes(),
+                );
+                for e in &c.exception_table {
+                    out.extend_from_slice(&e.start_pc.to_be_bytes());
+                    out.extend_from_slice(&e.end_pc.to_be_bytes());
+                    out.extend_from_slice(&e.handler_pc.to_be_bytes());
+                    out.extend_from_slice(&e.catch_type.to_be_bytes());
+                }
+                out.extend_from_slice(&0u16.to_be_bytes()); // code attributes_count
+            }
+        }
     }
 }
-
 enum CpOut {
     Utf8(String),
     Class(u16),

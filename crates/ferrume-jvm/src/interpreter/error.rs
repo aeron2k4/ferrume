@@ -1,5 +1,16 @@
-//! Lỗi interpreter. **Không panic**; không sập tiến trình. Không exception
-//! table / unwinding (issue #6); không native method registry (issue #6).
+//! Lỗi interpreter. **Không panic**; không sập tiến trình.
+//!
+//! Issue #6: `athrow` lan truyền exception Java qua exception table từng frame;
+//! không frame nào có handler → [`InterpError::UncaughtException`]. Native
+//! method registry đăng ký theo class + method + signature.
+//!
+//! **Giới hạn (#6, trước classlib issue #7):** lỗi do VM tự sinh ra
+//! (`Arithmetic` chia 0, `NullReference`, `ArrayIndexOutOfBounds`, `ClassCast`,
+//! `TypeMismatch`, `StackOverflow`, `StackUnderflow`, `Malformed`, ...) GIỮ
+//! NGUYÊN dạng `InterpError`, **KHÔNG** chuyển thành exception Java
+//! catch-được trong bytecode. Chỉ exception `athrow` (tường minh) mới được
+//! match exception table. Vì chưa có class `java.lang.*`, không có
+//! `java.lang.Throwable`, `java.lang.NullPointerException`, v.v.
 
 use std::fmt;
 
@@ -9,16 +20,16 @@ use crate::classloader::LoaderError;
 /// Lỗi khi chạy bytecode.
 #[derive(Debug)]
 pub enum InterpError {
-    /// Opcode ngoài tập CLDC hỗ trợ (không phải verifier). Vd `athrow`/`jsr`
-    /// (exception issue #6), `invokedynamic`.
+    /// Opcode ngoài tập CLDC hỗ trợ (không phải verifier). Vd `jsr`/`ret`,
+    /// `invokedynamic`.
     UnsupportedOpcode {
         /// Mã opcode.
         opcode: u8,
         /// Địa chỉ byte trong `code`.
         pc: usize,
     },
-    /// Opcode native method không có Code / abstract → không chạy (native
-    /// registry issue #6).
+    /// Method không có Code / abstract và không có native đăng ký trong native
+    /// registry (issue #6).
     NoCode {
         /// Class.
         class: String,
@@ -109,6 +120,18 @@ pub enum InterpError {
         /// Mô tả.
         message: String,
     },
+    /// Exception Java (`athrow`) lan truyền hết frame mà không frame nào có
+    /// handler khớp class hierarchy (issue #6). **Không sập tiến trình.**
+    ///
+    /// **Không áp dụng** cho lỗi VM tự sinh (xem doc module): chia 0, null,
+    /// index, cast sai... giữ nguyên [`InterpError`], không catch được.
+    UncaughtException {
+        /// Tên class exception (internal `a/b/C`), nếu lấy được.
+        class: String,
+        /// `message` (field `message`, convention `java.lang.Throwable`),
+        /// nếu lấy được.
+        message: Option<String>,
+    },
 }
 
 impl fmt::Display for InterpError {
@@ -146,6 +169,10 @@ impl fmt::Display for InterpError {
             InterpError::ClassCast { message } => write!(f, "class cast error: {message}"),
             InterpError::Loader(e) => write!(f, "class loader error: {e}"),
             InterpError::Monitor { message } => write!(f, "monitor error: {message}"),
+            InterpError::UncaughtException { class, message } => match message {
+                Some(m) => write!(f, "uncaught exception {class}: {m}"),
+                None => write!(f, "uncaught exception {class}"),
+            },
         }
     }
 }

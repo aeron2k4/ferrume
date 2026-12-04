@@ -238,6 +238,12 @@ impl ClassLoader {
         self.app = Some(jar);
     }
 
+    /// Thêm/ghi đè class hệ thống tầng 1 (native shim tối thiểu, không
+    /// classlib đầy đủ issue #7). `bytes` class file hợp lệ.
+    pub fn insert_system_class(&mut self, name: &str, bytes: Vec<u8>) {
+        self.system.insert(name, bytes);
+    }
+
     /// Bỏ JAR class ứng dụng.
     pub fn clear_application_jar(&mut self) {
         self.app = None;

@@ -1,10 +1,23 @@
 //! Interpreter CLDC (issue #5): **frame arena** + vòng lặp **dispatch opcode**.
 //!
 //! Chạy bytecode JVMS/CLDC trên class đã nạp issue #4. Không JIT, không tối ưu
-//! dispatch, không verifier đầy đủ. **Không** exception table/unwinding
-//! (issue #6), **không** native method registry (issue #6); method không có
-//! `Code` → [`InterpError::NoCode`]. Heap object/array tối thiểu (issue #8 GC
-//! tách riêng). Monitor cơ bản reentrant (threading issue #9 tách riêng).
+//! dispatch, không verifier đầy đủ.
+//!
+//! Issue #6: **exception table** (`Code.exception_table`, JVMS §4.7.3) + unwind
+//! từng frame + `athrow`; exception Java match class hierarchy class đã load;
+//! không frame nào có handler → [`InterpError::UncaughtException`]; **native
+//! method registry** (class + method + signature, [`native`]); native method
+//! không được chặn VM; method không có `Code` + không native →
+//! [`InterpError::NoCode`].
+//!
+//! **Giới hạn #6 (trước classlib #7):** lỗi VM tự sinh (chia 0, null, index,
+//! cast sai, ...) GIỮ NGUYÊN [`InterpError`], **KHÔNG** chuyển thành exception
+//! Java catch được. `athrow` với null → [`InterpError::NullReference`].
+//! `java.lang.Object.<init>` shim no-op issue #5 giữ nguyên (không native
+//! registry thay); `Object.<init>` thật tới #7.
+//!
+//! Heap object/array tối thiểu (issue #8 GC tách riêng). Monitor cơ bản
+//! reentrant (threading issue #9 tách riêng).
 //!
 //! # Frame arena
 //! `frames: Vec<Frame>`. `invoke*` đẩy frame; `*return`/`return` bỏ frame;
@@ -15,6 +28,7 @@ pub mod descriptor;
 pub mod error;
 pub mod frame;
 pub mod heap;
+pub mod native;
 pub mod opcode;
 pub mod value;
 
@@ -23,6 +37,7 @@ mod dispatch;
 pub use error::InterpError;
 pub use frame::{Frame, MonitorKey};
 pub use heap::{Array, ArrayKind, Heap, HeapEntry, Object};
+pub use native::{NativeFn, NativeKey, NativeRegistry};
 pub use value::{ObjRef, Value};
 
 use std::collections::BTreeMap;
@@ -52,6 +67,8 @@ pub struct Vm<'a> {
     heap: Heap,
     /// **Frame arena**.
     frames: Vec<Frame>,
+    /// Native method registry theo class + method + signature (issue #6).
+    natives: NativeRegistry,
     /// Bộ đếm monitor reentrant (khóa → số đang giữ). Đơn luồng.
     monitors: BTreeMap<MonitorKey, usize>,
     /// Snapshot frame cuối bị bỏ (để inspect).
@@ -84,6 +101,7 @@ impl<'a> Vm<'a> {
             statics: BTreeMap::new(),
             heap: Heap::new(),
             frames: Vec::new(),
+            natives: NativeRegistry::new(),
             monitors: BTreeMap::new(),
             last_frame: None,
         }
@@ -93,6 +111,11 @@ impl<'a> Vm<'a> {
     #[must_use]
     pub fn heap(&self) -> &Heap {
         &self.heap
+    }
+
+    /// Heap mutable (native method cấp phát; issue #6/#8).
+    pub fn heap_mut(&mut self) -> &mut Heap {
+        &mut self.heap
     }
 
     /// Frame arena hiện tại.
@@ -119,6 +142,27 @@ impl<'a> Vm<'a> {
         &self.monitors
     }
 
+    /// Native method registry (issue #6).
+    #[must_use]
+    pub fn native_registry(&self) -> &NativeRegistry {
+        &self.natives
+    }
+
+    /// Native method registry mutable để đăng ký native.
+    pub fn native_registry_mut(&mut self) -> &mut NativeRegistry {
+        &mut self.natives
+    }
+
+    /// Class loader mutable (đăng ký class native tối thiểu...).
+    pub fn loader_mut(&mut self) -> &mut ClassLoader {
+        self.loader
+    }
+
+    /// Đăng ký native method theo class + method + signature.
+    pub fn register_native(&mut self, class: &str, name: &str, descriptor: &str, native: NativeFn) {
+        self.natives.register(class, name, descriptor, native);
+    }
+
     // ------------------------------------------------------------------
     // Public API
     // ------------------------------------------------------------------
@@ -133,15 +177,21 @@ impl<'a> Vm<'a> {
     ) -> Result<Value, InterpError> {
         let class_name = normalize_class(class_name);
         self.ensure_class(&class_name)?;
-        self.push_call(
+        let outcome = self.push_call(
             &class_name,
             method_name,
             descriptor,
             args,
             InvokeKind::Static,
         )?;
-        let ret = self.execute()?;
-        Ok(ret.unwrap_or(Value::Null))
+        match outcome {
+            // native registry issue #6: không push frame, trả ngay.
+            dispatch::PushOutcome::Native(ret) => Ok(ret.unwrap_or(Value::Null)),
+            dispatch::PushOutcome::PushedFrame => {
+                let ret = self.execute()?;
+                Ok(ret.unwrap_or(Value::Null))
+            }
+        }
     }
 
     /// Gọi `invokevirtual`/`invokespecial`. `receiver` + `args`. Dispatch động
@@ -164,9 +214,15 @@ impl<'a> Vm<'a> {
             InvokeKindKind::Virtual => InvokeKind::Virtual,
             InvokeKindKind::Special => InvokeKind::Special,
         };
-        self.push_call(&class_name, method_name, descriptor, all, invoke_kind)?;
-        let ret = self.execute()?;
-        Ok(ret.unwrap_or(Value::Null))
+        let outcome = self.push_call(&class_name, method_name, descriptor, all, invoke_kind)?;
+        match outcome {
+            // native registry issue #6: không push frame, trả ngay.
+            dispatch::PushOutcome::Native(ret) => Ok(ret.unwrap_or(Value::Null)),
+            dispatch::PushOutcome::PushedFrame => {
+                let ret = self.execute()?;
+                Ok(ret.unwrap_or(Value::Null))
+            }
+        }
     }
 
     /// Chạy bytecode viết tay trên 1 frame (không cần method trong class).
@@ -264,7 +320,23 @@ impl<'a> Vm<'a> {
         }
 
         self.classes.insert(class_name.clone(), class_file);
-        self.statics.entry(class_name).or_default().extend(table);
+        self.statics
+            .entry(class_name.clone())
+            .or_default()
+            .extend(table);
+
+        // java/lang/System.out: instance java/io/PrintStream.
+        // Minimal native shim #6; classlib đầy đủ issue #7.
+        if class_name == native::SYSTEM_CLASS {
+            self.ensure_class(native::PRINT_STREAM_CLASS)?;
+            let out = self
+                .heap
+                .alloc_object(native::PRINT_STREAM_CLASS.to_owned(), BTreeMap::new());
+            self.statics
+                .entry(class_name)
+                .or_default()
+                .insert("out".to_owned(), Value::Reference(out));
+        }
         Ok(())
     }
 
