@@ -48,9 +48,11 @@ pub(crate) fn current_time_millis() -> i64 {
         .unwrap_or(0)
 }
 
-fn native_gc(_vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
+fn native_gc(vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
+    // issue #8: GC mark-sweep chạy ở điểm an toàn kế tiếp, không trong instruction.
+    vm.request_gc();
     Ok(Value::Null)
-} // no GC in #7/#8
+}
 
 fn native_arraycopy(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let src = args.first().cloned().unwrap_or(Value::Null);
@@ -145,7 +147,7 @@ fn native_get_property(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
         "microedition.profiles" => "MIDP-2.0",
         _ => return Ok(Value::Null),
     };
-    Ok(alloc_string(vm, value))
+    alloc_string(vm, value)
 }
 
 fn native_identity_hash_code(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {

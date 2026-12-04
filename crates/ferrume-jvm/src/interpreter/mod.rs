@@ -76,6 +76,8 @@ pub struct Vm<'a> {
     last_frame: Option<Frame>,
     /// Single synthetic main thread until green-thread scheduler (#9).
     current_thread: Value,
+    /// `System.gc` request; GC only runs at next safe point (#8).
+    gc_requested: bool,
 }
 
 /// Kết quả một bước dispatch.
@@ -108,6 +110,7 @@ impl<'a> Vm<'a> {
             monitors: BTreeMap::new(),
             last_frame: None,
             current_thread: Value::Null,
+            gc_requested: false,
         };
         crate::classlib::register_natives(&mut vm);
         vm
@@ -139,6 +142,98 @@ impl<'a> Vm<'a> {
     #[must_use]
     pub fn frames(&self) -> &[Frame] {
         &self.frames
+    }
+
+    // ------------------------------------------------------------------
+    // GC (issue #8): mark-sweep, **chỉ chạy ở điểm an toàn**.
+    // ------------------------------------------------------------------
+
+    /// Object `java/lang/OutOfMemoryError` dự trữ.
+    #[must_use]
+    pub fn oom_value(&self) -> Value {
+        self.heap.oom_value()
+    }
+
+    /// Điểm an toàn (giữa hai instruction, không có giá trị heap "đang bay"):
+    /// nếu heap đầy hoặc có yêu cầu GC (`System.gc`) → chạy GC mark-sweep.
+    /// Chỉ gọi ở đây, không trong instruction.
+    pub fn safe_point(&mut self) {
+        if self.gc_requested || self.heap.live() >= self.heap.capacity() {
+            self.gc_requested = false;
+            self.collect_garbage();
+        }
+    }
+
+    /// `System.gc` (issue #8): chỉ đánh dấu; GC chạy ở điểm an toàn kế tiếp.
+    pub fn request_gc(&mut self) {
+        self.gc_requested = true;
+    }
+
+    /// Chạy GC mark-sweep thế hệ đơn. **Chỉ ở điểm an toàn.** Thu root hiện tại.
+    pub fn collect_garbage(&mut self) {
+        let roots = self.gc_roots();
+        self.heap.mark_sweep(&roots);
+    }
+
+    /// Trần heap (slot live). Mỗi instance một arena riêng.
+    #[must_use]
+    pub fn heap_capacity(&self) -> usize {
+        self.heap.capacity()
+    }
+
+    /// Đặt trần heap.
+    pub fn set_heap_capacity(&mut self, capacity: usize) {
+        self.heap.set_capacity(capacity);
+    }
+
+    /// Roots GC: frame locals + operand stack + static + thread + monitor + reserved.
+    fn gc_roots(&self) -> Vec<ObjRef> {
+        let mut roots = Vec::new();
+        let push = |v: &Value, out: &mut Vec<ObjRef>| {
+            if let Value::Reference(r) = v {
+                out.push(*r);
+            }
+        };
+        for frame in &self.frames {
+            for v in &frame.operand_stack {
+                push(v, &mut roots);
+            }
+            for v in frame.locals.iter().flatten() {
+                push(v, &mut roots);
+            }
+            if let Some(MonitorKey::Object(idx)) = &frame.monitor
+                && *idx != usize::MAX
+            {
+                roots.push(ObjRef(*idx));
+            }
+        }
+        if let Some(frame) = &self.last_frame {
+            for v in &frame.operand_stack {
+                push(v, &mut roots);
+            }
+            for v in frame.locals.iter().flatten() {
+                push(v, &mut roots);
+            }
+            if let Some(MonitorKey::Object(idx)) = &frame.monitor
+                && *idx != usize::MAX
+            {
+                roots.push(ObjRef(*idx));
+            }
+        }
+        for table in self.statics.values() {
+            for v in table.values() {
+                push(v, &mut roots);
+            }
+        }
+        push(&self.current_thread, &mut roots);
+        for key in self.monitors.keys() {
+            if let MonitorKey::Object(idx) = key
+                && *idx != usize::MAX
+            {
+                roots.push(ObjRef(*idx));
+            }
+        }
+        roots
     }
 
     /// Snapshot frame cuối đã bỏ.
@@ -288,12 +383,23 @@ impl<'a> Vm<'a> {
 
     /// Allocate a VM-created Java exception with `java.lang.Throwable.message`.
     /// No `<init>` call is needed; generated exception classes use this field.
+    ///
+    /// Infallible: không GC trong (không phải điểm an toàn); nếu không đủ heap
+    /// trả object `java/lang/OutOfMemoryError` **dự trữ** (issue #8).
     pub fn new_java_exception(&mut self, class_name: &str, message: Option<String>) -> Value {
-        let r = self
+        let r = match self
             .heap
-            .alloc_object(class_name.to_owned(), BTreeMap::new());
+            .alloc_object(class_name.to_owned(), BTreeMap::new())
+        {
+            Ok(r) => r,
+            Err(_) => return self.heap.oom_value(),
+        };
         let message = match message {
-            Some(message) => Value::Reference(self.heap.alloc_string(message)),
+            Some(message) => self
+                .heap
+                .alloc_string(message)
+                .map(Value::Reference)
+                .unwrap_or(Value::Null),
             None => Value::Null,
         };
         if let Some(HeapEntry::Object(o)) = self.heap.get_mut(r) {
@@ -303,11 +409,12 @@ impl<'a> Vm<'a> {
     }
 
     /// `new` object (không tự gọi `<init>`). Cấp phát instance field default.
+    /// Vượt trần heap → [`InterpError::OutOfMemory`] (không sập).
     pub fn new_object(&mut self, class_name: &str) -> Result<Value, InterpError> {
         let class_name = normalize_class(class_name);
         self.ensure_class(&class_name)?;
         let fields = self.default_instance_fields(&class_name);
-        let r = self.heap.alloc_object(class_name, fields);
+        let r = self.heap.alloc_object(class_name, fields)?;
         Ok(Value::Reference(r))
     }
 
@@ -388,7 +495,7 @@ impl<'a> Vm<'a> {
             for field in ["out", "err"] {
                 let stream = self
                     .heap
-                    .alloc_object(native::PRINT_STREAM_CLASS.to_owned(), BTreeMap::new());
+                    .alloc_object(native::PRINT_STREAM_CLASS.to_owned(), BTreeMap::new())?;
                 self.statics
                     .entry(class_name.clone())
                     .or_default()
@@ -411,7 +518,7 @@ impl<'a> Vm<'a> {
             CpEntry::Double(v) => Value::Double(v),
             CpEntry::String { string_index } => {
                 let s = class_file.constant_pool.utf8(string_index)?.to_string();
-                let r = self.heap.alloc_string(s);
+                let r = self.heap.alloc_string(s)?;
                 Value::Reference(r)
             }
             other => {
@@ -431,7 +538,7 @@ impl<'a> Vm<'a> {
             ClinitValue::Null => Value::Null,
             ClinitValue::Reference(s) => {
                 // minimal clinit đẩy Reference cho string/class; không có Class object → string.
-                let r = self.heap.alloc_string(s.clone());
+                let r = self.heap.alloc_string(s.clone())?;
                 Value::Reference(r)
             }
         })

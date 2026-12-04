@@ -69,6 +69,9 @@ impl Vm<'_> {
     fn execute_inner(&mut self) -> Result<Option<Value>, InterpError> {
         let mut top_return = None;
         while !self.frames.is_empty() {
+            // **Điểm an toàn GC** (issue #8): giữa instruction; mọi giá trị heap
+            // đã nằm trong frame (operand stack/locals)/static/... Không GC trong step.
+            self.safe_point();
             match self.step() {
                 Ok(Step::Continue) => {}
                 Ok(Step::Return(v)) => {
@@ -83,6 +86,15 @@ impl Vm<'_> {
                 // opcodes, malformed bytecode, stack underflow/overflow, resolution/type/loader
                 // errors and `InterpError::Exit` remain VM `InterpError`s. `InterpError::Java`
                 // is routed directly to `StepError::Java`; native classlib exceptions use it.
+                // Issue #8: hết heap → `java/lang/OutOfMemoryError`. Điểm an toàn:
+                // chạy GC một lần; vẫn thiếu → object OOM **dự trữ** qua exception table.
+                Err(StepError::Vm(InterpError::OutOfMemory)) => {
+                    self.collect_garbage();
+                    let exception = self.oom_value();
+                    if !self.unwind_to_handler(&exception) {
+                        return Err(self.uncaught_exception(&exception));
+                    }
+                }
                 Err(StepError::Vm(e)) => {
                     if let Some((class, message)) = Self::vm_exception(&e) {
                         let exception = self.new_java_exception(class, message);
@@ -1609,8 +1621,10 @@ impl Vm<'_> {
             return Err(InterpError::NegativeArraySize { size: len });
         }
         let n = len as usize;
+        // Kiểm tra trần trước khi dựng `n` phần tử (tránh cấp phát khổng lồ / sập).
+        self.heap.check_array_len(n)?;
         let elems = vec![default_value(&kind); n];
-        Ok(self.heap.alloc_array(kind, component, elems))
+        Ok(self.heap.alloc_array(kind, component, elems)?)
     }
 
     fn alloc_multi_array(&mut self, sizes: &[i32]) -> Result<ObjRef, InterpError> {
@@ -1623,6 +1637,8 @@ impl Vm<'_> {
             return Err(InterpError::NegativeArraySize { size: len });
         }
         let n = len as usize;
+        // Kiểm tra trần trước khi `with_capacity(n)` (tránh sập khi n khổng lồ).
+        self.heap.check_array_len(n)?;
         let sub_start = 1.min(sizes.len());
         let sub = &sizes[sub_start..];
         let mut elems = Vec::with_capacity(n);
@@ -1636,7 +1652,7 @@ impl Vm<'_> {
                 elems.push(Value::Reference(child));
             }
         }
-        Ok(self.heap.alloc_array(ArrayKind::Reference, None, elems))
+        Ok(self.heap.alloc_array(ArrayKind::Reference, None, elems)?)
     }
 
     fn array_len(&self, r: ObjRef) -> Result<usize, InterpError> {
@@ -1710,7 +1726,7 @@ impl Vm<'_> {
                     let cf = self.class_file(class_name)?;
                     cf.constant_pool.utf8(string_index)?.to_string()
                 };
-                Value::Reference(self.heap.alloc_string(s))
+                Value::Reference(self.heap.alloc_string(s)?)
             }
             other => {
                 return Err(InterpError::TypeMismatch {

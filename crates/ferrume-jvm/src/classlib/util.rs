@@ -11,7 +11,7 @@ use crate::classloader::classgen::{
     emit_class_with_methods, emit_class_with_methods_and_interfaces, emit_interface,
 };
 use crate::interpreter::heap::{ArrayKind, HeapEntry};
-use crate::interpreter::{Value, Vm};
+use crate::interpreter::{InterpError, Value, Vm};
 
 use super::{
     EMPTY_STACK, ILLEGAL_ARGUMENT, ILLEGAL_STATE, INDEX_OUT_OF_BOUNDS, NO_SUCH_ELEMENT,
@@ -553,11 +553,11 @@ pub(crate) fn register(vm: &mut Vm<'_>) {
 // array helpers over the heap
 // ---------------------------------------------------------------------------
 
-fn obj_array(vm: &mut Vm<'_>, elements: Vec<Value>) -> Value {
+fn obj_array(vm: &mut Vm<'_>, elements: Vec<Value>) -> Result<Value, InterpError> {
     let r = vm
         .heap_mut()
-        .alloc_array(ArrayKind::Reference, Some(OBJECT.to_owned()), elements);
-    Value::Reference(r)
+        .alloc_array(ArrayKind::Reference, Some(OBJECT.to_owned()), elements)?;
+    Ok(Value::Reference(r))
 }
 
 /// Read a reference array into an owned `Vec`.
@@ -596,22 +596,28 @@ fn vec_elements(vm: &Vm<'_>, this: &Value) -> Vec<Value> {
     data.into_iter().take(count).collect()
 }
 
-fn vec_write(vm: &mut Vm<'_>, this: &Value, elements: &[Value], capacity: usize) {
+fn vec_write(
+    vm: &mut Vm<'_>,
+    this: &Value,
+    elements: &[Value],
+    capacity: usize,
+) -> Result<(), InterpError> {
     let mut stored: Vec<Value> = elements.to_vec();
     stored.resize(capacity.max(stored.len()), Value::Null);
-    let array = obj_array(vm, stored);
+    let array = obj_array(vm, stored)?;
     set_field(vm, this, "elementData", array);
     set_field(vm, this, "elementCount", Value::Int(elements.len() as i32));
+    Ok(())
 }
 
 fn vec_capacity(vm: &Vm<'_>, this: &Value) -> usize {
     array_len(vm, &super::get_field(vm, this, "elementData"))
 }
 
-fn vec_grow(vm: &mut Vm<'_>, this: &Value, min_capacity: usize) {
+fn vec_grow(vm: &mut Vm<'_>, this: &Value, min_capacity: usize) -> Result<(), InterpError> {
     let capacity = vec_capacity(vm, this);
     if min_capacity <= capacity {
-        return;
+        return Ok(());
     }
     let increment = get_int(vm, this, "capacityIncrement").max(0) as usize;
     let new_capacity = if increment > 0 {
@@ -620,12 +626,13 @@ fn vec_grow(vm: &mut Vm<'_>, this: &Value, min_capacity: usize) {
         capacity.saturating_mul(2).max(min_capacity).max(4)
     };
     let elements = vec_elements(vm, this);
-    vec_write(vm, this, &elements, new_capacity);
+    vec_write(vm, this, &elements, new_capacity)?;
+    Ok(())
 }
 
 fn vector_init_default(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
-    vec_write(vm, &this, &[], 10);
+    vec_write(vm, &this, &[], 10)?;
     Ok(Value::Null)
 }
 
@@ -639,7 +646,7 @@ fn vector_init_capacity(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
             Some("initialCapacity < 0".into()),
         ));
     }
-    vec_write(vm, &this, &[], initial as usize);
+    vec_write(vm, &this, &[], initial as usize)?;
     Ok(Value::Null)
 }
 
@@ -654,7 +661,7 @@ fn vector_init_capacity_increment(vm: &mut Vm<'_>, args: &[Value]) -> NativeResu
             Some("initialCapacity < 0".into()),
         ));
     }
-    vec_write(vm, &this, &[], initial as usize);
+    vec_write(vm, &this, &[], initial as usize)?;
     set_field(vm, &this, "capacityIncrement", Value::Int(increment));
     Ok(Value::Null)
 }
@@ -664,10 +671,10 @@ fn vector_add_element(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let element = args.get(1).cloned().unwrap_or(Value::Null);
     let mut elements = vec_elements(vm, &this);
     let needed = elements.len() + 1;
-    vec_grow(vm, &this, needed);
+    vec_grow(vm, &this, needed)?;
     elements.push(element);
     let capacity = vec_capacity(vm, &this).max(needed);
-    vec_write(vm, &this, &elements, capacity);
+    vec_write(vm, &this, &elements, capacity)?;
     Ok(Value::Null)
 }
 
@@ -724,13 +731,13 @@ fn vector_element_at(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 fn vector_elements(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
     let snapshot = vec_elements(vm, &this);
-    Ok(new_enumeration(vm, snapshot))
+    new_enumeration(vm, snapshot)
 }
 
 fn vector_ensure_capacity(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
     let min_capacity = int_arg(args, 1)?.max(0) as usize;
-    vec_grow(vm, &this, min_capacity);
+    vec_grow(vm, &this, min_capacity)?;
     Ok(Value::Null)
 }
 
@@ -793,10 +800,10 @@ fn vector_insert_element_at(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     }
     let needed = elements.len() + 1;
     let index = index as usize;
-    vec_grow(vm, &this, needed);
+    vec_grow(vm, &this, needed)?;
     elements.insert(index, element);
     let capacity = vec_capacity(vm, &this).max(needed);
-    vec_write(vm, &this, &elements, capacity);
+    vec_write(vm, &this, &elements, capacity)?;
     Ok(Value::Null)
 }
 
@@ -857,7 +864,7 @@ fn vector_last_index_of_from(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 fn vector_remove_all_elements(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
     let capacity = vec_capacity(vm, &this);
-    vec_write(vm, &this, &[], capacity);
+    vec_write(vm, &this, &[], capacity)?;
     Ok(Value::Null)
 }
 
@@ -869,7 +876,7 @@ fn vector_remove_element(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     for i in 0..elements.len() {
         if java_equals(vm, &elements[i], &needle)? {
             elements.remove(i);
-            vec_write(vm, &this, &elements, capacity);
+            vec_write(vm, &this, &elements, capacity)?;
             return Ok(Value::Int(1));
         }
     }
@@ -889,7 +896,7 @@ fn vector_remove_element_at(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     }
     let capacity = vec_capacity(vm, &this);
     elements.remove(index as usize);
-    vec_write(vm, &this, &elements, capacity);
+    vec_write(vm, &this, &elements, capacity)?;
     Ok(Value::Null)
 }
 
@@ -907,7 +914,7 @@ fn vector_set_element_at(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     }
     let capacity = vec_capacity(vm, &this);
     elements[index as usize] = element;
-    vec_write(vm, &this, &elements, capacity);
+    vec_write(vm, &this, &elements, capacity)?;
     Ok(Value::Null)
 }
 
@@ -925,7 +932,7 @@ fn vector_set_size(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let new_size = new_size as usize;
     elements.resize(new_size, Value::Null);
     let capacity = vec_capacity(vm, &this).max(new_size);
-    vec_write(vm, &this, &elements, capacity);
+    vec_write(vm, &this, &elements, capacity)?;
     Ok(Value::Null)
 }
 
@@ -938,7 +945,7 @@ fn vector_trim_to_size(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
     let elements = vec_elements(vm, &this);
     let count = elements.len();
-    vec_write(vm, &this, &elements, count);
+    vec_write(vm, &this, &elements, count)?;
     Ok(Value::Null)
 }
 
@@ -948,7 +955,7 @@ fn vector_trim_to_size(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 
 fn stack_init(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
-    vec_write(vm, &this, &[], 10);
+    vec_write(vm, &this, &[], 10)?;
     Ok(Value::Null)
 }
 
@@ -974,7 +981,7 @@ fn stack_pop(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     match elements.pop() {
         Some(value) => {
             let capacity = vec_capacity(vm, &this);
-            vec_write(vm, &this, &elements, capacity);
+            vec_write(vm, &this, &elements, capacity)?;
             Ok(value)
         }
         None => Err(throw_java(vm, EMPTY_STACK, Some("empty stack".into()))),
@@ -1011,16 +1018,22 @@ fn table_entries(vm: &Vm<'_>, this: &Value) -> (Vec<Value>, Vec<Value>) {
     (keys, values)
 }
 
-fn table_write(vm: &mut Vm<'_>, this: &Value, keys: Vec<Value>, values: Vec<Value>) {
-    let keys = obj_array(vm, keys);
-    let values = obj_array(vm, values);
+fn table_write(
+    vm: &mut Vm<'_>,
+    this: &Value,
+    keys: Vec<Value>,
+    values: Vec<Value>,
+) -> Result<(), InterpError> {
+    let keys = obj_array(vm, keys)?;
+    let values = obj_array(vm, values)?;
     set_field(vm, this, "keys", keys);
     set_field(vm, this, "values", values);
+    Ok(())
 }
 
 fn hashtable_init(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
-    table_write(vm, &this, Vec::new(), Vec::new());
+    table_write(vm, &this, Vec::new(), Vec::new())?;
     Ok(Value::Null)
 }
 
@@ -1034,13 +1047,13 @@ fn hashtable_init_capacity(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
             Some("initialCapacity < 0".into()),
         ));
     }
-    table_write(vm, &this, Vec::new(), Vec::new());
+    table_write(vm, &this, Vec::new(), Vec::new())?;
     Ok(Value::Null)
 }
 
 fn hashtable_clear(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
-    table_write(vm, &this, Vec::new(), Vec::new());
+    table_write(vm, &this, Vec::new(), Vec::new())?;
     Ok(Value::Null)
 }
 
@@ -1071,13 +1084,13 @@ fn hashtable_contains_key(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 fn hashtable_elements(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
     let (_, values) = table_entries(vm, &this);
-    Ok(new_enumeration(vm, values))
+    new_enumeration(vm, values)
 }
 
 fn hashtable_keys(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
     let (keys, _) = table_entries(vm, &this);
-    Ok(new_enumeration(vm, keys))
+    new_enumeration(vm, keys)
 }
 
 fn hashtable_get(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -1109,13 +1122,13 @@ fn hashtable_put(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
             if i < values.len() {
                 values[i] = value;
             }
-            table_write(vm, &this, keys, values);
+            table_write(vm, &this, keys, values)?;
             return Ok(old);
         }
     }
     keys.push(key);
     values.push(value);
-    table_write(vm, &this, keys, values);
+    table_write(vm, &this, keys, values)?;
     Ok(Value::Null)
 }
 
@@ -1131,7 +1144,7 @@ fn hashtable_remove(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
             } else {
                 Value::Null
             };
-            table_write(vm, &this, keys, values);
+            table_write(vm, &this, keys, values)?;
             return Ok(old);
         }
     }
@@ -1147,17 +1160,12 @@ fn hashtable_size(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 // Enumeration
 // ---------------------------------------------------------------------------
 
-fn new_enumeration(vm: &mut Vm<'_>, elements: Vec<Value>) -> Value {
-    let array = obj_array(vm, elements);
-    let enumeration = vm.new_object(ENUMERATION_IMPL).unwrap_or_else(|_| {
-        Value::Reference(
-            vm.heap_mut()
-                .alloc_object(ENUMERATION_IMPL.to_owned(), Default::default()),
-        )
-    });
+fn new_enumeration(vm: &mut Vm<'_>, elements: Vec<Value>) -> Result<Value, InterpError> {
+    let array = obj_array(vm, elements)?;
+    let enumeration = vm.new_object(ENUMERATION_IMPL)?;
     set_field(vm, &enumeration, "array", array);
     set_field(vm, &enumeration, "index", Value::Int(0));
-    enumeration
+    Ok(enumeration)
 }
 
 fn enumeration_init(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -1379,7 +1387,7 @@ fn date_hash_code(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 fn date_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
     let time = get_long(vm, &this, "time");
-    Ok(alloc_string(vm, format_date_utc(time)))
+    alloc_string(vm, format_date_utc(time))
 }
 
 /// CLDC `Date.toString` format: `dow mon dd hh:mm:ss zzz yyyy` (UTC).

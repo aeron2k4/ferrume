@@ -34,7 +34,7 @@ fn native_void(_vm: &mut Vm<'_>, _args: &[Value]) -> Result<Value, InterpError> 
 fn native_make_string(vm: &mut Vm<'_>, args: &[Value]) -> Result<Value, InterpError> {
     let _ = args;
     // cấp phát string trên heap rồi trả về; native không block VM.
-    let r = vm.heap_mut().alloc_string("from-native".to_owned());
+    let r = vm.heap_mut().alloc_string("from-native".to_owned())?;
     Ok(Value::Reference(r))
 }
 

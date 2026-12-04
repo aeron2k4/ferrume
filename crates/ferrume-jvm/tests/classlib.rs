@@ -44,7 +44,7 @@ fn call(
 }
 
 fn jstr(vm: &mut Vm<'_>, s: &str) -> Value {
-    Value::Reference(vm.heap_mut().alloc_string(s.to_owned()))
+    Value::Reference(vm.heap_mut().alloc_string(s.to_owned()).unwrap())
 }
 
 fn int_of(v: Value) -> i32 {
@@ -817,7 +817,8 @@ fn byte_array(vm: &mut Vm<'_>, bytes: &[i32]) -> Value {
     let elems: Vec<Value> = bytes.iter().map(|b| Value::Int(*b)).collect();
     let r = vm
         .heap_mut()
-        .alloc_array(ferrume_jvm::interpreter::heap::ArrayKind::Byte, None, elems);
+        .alloc_array(ferrume_jvm::interpreter::heap::ArrayKind::Byte, None, elems)
+        .unwrap();
     Value::Reference(r)
 }
 

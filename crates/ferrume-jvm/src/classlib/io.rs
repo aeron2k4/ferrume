@@ -7,7 +7,8 @@
 //! (`readUTF`); `DataOutputStream` writes them. `PrintStream` (`java.lang
 //! .System.out`/`err`) writes to an inner `OutputStream` when present,
 //! otherwise to process stdout. CLDC `java.io` failures are Java
-//! `IOException` subclasses, never `InterpError`. No scheduler, no GC.
+//! `IOException` subclasses, never `InterpError`. No scheduler. GC mark-sweep
+//! (#8) chạy ở điểm an toàn; hết heap ném `java/lang/OutOfMemoryError`.
 
 use std::io::Write;
 
@@ -16,7 +17,7 @@ use crate::classloader::classgen::{
     emit_class_with_methods, emit_class_with_methods_and_interfaces, emit_interface,
 };
 use crate::interpreter::heap::{ArrayKind, HeapEntry};
-use crate::interpreter::{InvokeKindKind, ObjRef, Value, Vm};
+use crate::interpreter::{InterpError, InvokeKindKind, ObjRef, Value, Vm};
 
 use super::lang::emit;
 use super::lang::throwable::register_throwable;
@@ -1265,7 +1266,7 @@ fn data_input_stream_read_line(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult 
     if !saw_any && !terminator {
         return Ok(Value::Null);
     }
-    Ok(alloc_string(vm, line))
+    alloc_string(vm, line)
 }
 
 fn data_input_stream_read_utf(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -1274,7 +1275,7 @@ fn data_input_stream_read_utf(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let utf_len = ((len_bytes[0] as usize) << 8) | len_bytes[1] as usize;
     let data = read_n_bytes(vm, &this, utf_len)?;
     let string = decode_modified_utf8(vm, &data)?;
-    Ok(alloc_string(vm, string))
+    alloc_string(vm, string)
 }
 
 /// Java "modified UTF-8" (`readUTF`/`writeUTF`, JVMS §4.4.7 + DataInput docs).
@@ -1682,7 +1683,7 @@ fn byte_array_input_stream_reset(vm: &mut Vm<'_>, args: &[Value]) -> NativeResul
 
 fn byte_array_output_stream_init(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
-    init_baos(vm, &this, Vec::new());
+    init_baos(vm, &this, Vec::new())?;
     Ok(Value::Null)
 }
 
@@ -1690,16 +1691,17 @@ fn byte_array_output_stream_init_capacity(vm: &mut Vm<'_>, args: &[Value]) -> Na
     let this = receiver(args)?;
     let capacity = int_arg(args, 1)?.max(0);
     let buf = vec![Value::Int(0); capacity as usize];
-    let r = vm.heap_mut().alloc_array(ArrayKind::Byte, None, buf);
+    let r = vm.heap_mut().alloc_array(ArrayKind::Byte, None, buf)?;
     set_field(vm, &this, "buf", Value::Reference(r));
     set_int_field(vm, &this, "count", 0);
     Ok(Value::Null)
 }
 
-fn init_baos(vm: &mut Vm<'_>, this: &Value, buf: Vec<Value>) {
-    let r = vm.heap_mut().alloc_array(ArrayKind::Byte, None, buf);
+fn init_baos(vm: &mut Vm<'_>, this: &Value, buf: Vec<Value>) -> Result<(), InterpError> {
+    let r = vm.heap_mut().alloc_array(ArrayKind::Byte, None, buf)?;
     set_field(vm, this, "buf", Value::Reference(r));
     set_int_field(vm, this, "count", 0);
+    Ok(())
 }
 
 fn byte_array_output_stream_write(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -1764,7 +1766,7 @@ fn byte_array_output_stream_to_byte_array(vm: &mut Vm<'_>, args: &[Value]) -> Na
     let elements = read_array(vm, &buf);
     let mut out: Vec<Value> = elements.into_iter().take(count).collect();
     out.resize(count, Value::Int(0));
-    let r = vm.heap_mut().alloc_array(ArrayKind::Byte, None, out);
+    let r = vm.heap_mut().alloc_array(ArrayKind::Byte, None, out)?;
     Ok(Value::Reference(r))
 }
 
@@ -1784,7 +1786,7 @@ fn byte_array_output_stream_to_string(vm: &mut Vm<'_>, args: &[Value]) -> Native
         bytes.push((v & 0xff) as u8);
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    Ok(alloc_string(vm, text))
+    alloc_string(vm, text)
 }
 
 // ---------------------------------------------------------------------------

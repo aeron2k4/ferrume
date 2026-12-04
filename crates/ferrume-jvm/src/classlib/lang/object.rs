@@ -78,7 +78,7 @@ pub(crate) fn register(vm: &mut Vm<'_>) {
 
 fn native_object_get_class(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let this = receiver(args)?;
-    Ok(class_object(vm, &class_name(vm, &this)))
+    class_object(vm, &class_name(vm, &this))
 }
 
 fn native_object_hash_code(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -93,10 +93,7 @@ fn native_object_equals(_vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 }
 
 fn native_object_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    Ok(alloc_string(
-        vm,
-        default_object_to_string(vm, &receiver(args)?),
-    ))
+    alloc_string(vm, default_object_to_string(vm, &receiver(args)?))
 }
 
 fn native_object_notify(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -150,13 +147,13 @@ fn native_class_for_name(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
         vm.new_object(&internal)
             .map_err(|_| throw_java(vm, "java/lang/ClassNotFoundException", Some(name.clone())))?;
     }
-    Ok(class_object(vm, &internal))
+    class_object(vm, &internal)
 }
 
 fn native_class_get_name(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let name = get_field(vm, &receiver(args)?, "name");
     let name = super::super::string_value(vm, &name)?;
-    Ok(alloc_string(vm, name))
+    alloc_string(vm, name)
 }
 
 fn native_class_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -167,7 +164,7 @@ fn native_class_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     } else {
         "class "
     };
-    Ok(alloc_string(vm, format!("{kind}{name}")))
+    alloc_string(vm, format!("{kind}{name}"))
 }
 
 fn native_class_is_interface(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -218,12 +215,12 @@ fn native_class_new_instance(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     Ok(obj)
 }
 
-fn class_object(vm: &mut Vm<'_>, internal: &str) -> Value {
+fn class_object(vm: &mut Vm<'_>, internal: &str) -> Result<Value, InterpError> {
     let class = Value::Reference(
         vm.heap_mut()
-            .alloc_object("java/lang/Class".into(), Default::default()),
+            .alloc_object("java/lang/Class".into(), Default::default())?,
     );
-    set_string_field(vm, &class, "name", internal.replace('/', "."));
+    set_string_field(vm, &class, "name", internal.replace('/', "."))?;
     set_field(
         vm,
         &class,
@@ -231,7 +228,7 @@ fn class_object(vm: &mut Vm<'_>, internal: &str) -> Value {
         Value::Int(i32::from(internal.starts_with('['))),
     );
     set_field(vm, &class, "interface", Value::Int(0));
-    class
+    Ok(class)
 }
 
 fn class_string(vm: &mut Vm<'_>, value: &Value) -> Result<String, InterpError> {
