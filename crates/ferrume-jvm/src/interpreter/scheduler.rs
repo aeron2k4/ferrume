@@ -90,8 +90,9 @@ impl VirtualClock {
         if self.paused {
             return 0;
         }
+        let before = self.now_ms;
         self.now_ms = self.now_ms.saturating_add(millis);
-        millis
+        self.now_ms - before
     }
 }
 

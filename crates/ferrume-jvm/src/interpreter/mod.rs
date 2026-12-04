@@ -99,6 +99,10 @@ pub struct Vm<'a> {
     scheduler_mode: bool,
     /// Request raised by yield/sleep/wait/monitor contention.
     scheduler_request: Option<SchedulerRequest>,
+    /// Bytecodes left in the current cooperative turn. Native calls are atomic.
+    turn_instructions_left: usize,
+    /// Arguments held by synchronous native calls remain GC roots.
+    native_roots: Vec<Vec<Value>>,
     /// Monitor owner per instance. `monitors` remains the public reentrant count.
     monitor_owners: BTreeMap<MonitorKey, ThreadId>,
 }
@@ -149,6 +153,8 @@ impl<'a> Vm<'a> {
             current_thread_id: 0,
             scheduler_mode: false,
             scheduler_request: None,
+            turn_instructions_left: 0,
+            native_roots: Vec::new(),
             monitor_owners: BTreeMap::new(),
         };
         crate::classlib::register_natives(&mut vm);
@@ -195,26 +201,35 @@ impl<'a> Vm<'a> {
 
     /// Start one Java `Thread` object as a green thread.
     pub fn start_thread(&mut self, thread: Value) -> Result<ThreadId, InterpError> {
-        let Value::Reference(reference) = thread else {
+        let Value::Reference(reference) = &thread else {
             return Err(InterpError::TypeMismatch {
                 message: "Thread.start receiver is not an object".to_owned(),
             });
         };
-        if self
-            .threads
-            .values()
-            .any(|entry| entry.object == Value::Reference(reference))
-        {
+        if !self.is_instance_of(&thread, "java/lang/Thread") {
+            return Err(InterpError::TypeMismatch {
+                message: "Thread.start receiver is not a Thread".to_owned(),
+            });
+        }
+        let already_started = matches!(self.heap.get(*reference), Some(HeapEntry::Object(object))
+            if object.fields.get("started") == Some(&Value::Int(1)));
+        if already_started || self.threads.values().any(|entry| entry.object == thread) {
             return Err(InterpError::TypeMismatch {
                 message: "thread already started".to_owned(),
             });
         }
         let id = self.next_thread_id;
-        self.next_thread_id = self.next_thread_id.saturating_add(1);
+        self.next_thread_id = id.checked_add(1).ok_or_else(|| InterpError::Malformed {
+            message: "green-thread identifiers exhausted".to_owned(),
+        })?;
+        if let Some(HeapEntry::Object(object)) = self.heap.get_mut(*reference) {
+            object.fields.insert("started".to_owned(), Value::Int(1));
+            object.fields.insert("alive".to_owned(), Value::Int(1));
+        }
         self.threads.insert(
             id,
             GreenThread {
-                object: Value::Reference(reference),
+                object: thread,
                 frames: Vec::new(),
                 status: ThreadStatus::Runnable,
             },
@@ -222,9 +237,16 @@ impl<'a> Vm<'a> {
         Ok(id)
     }
 
-    /// Run all runnable green threads until they block, sleep, or terminate.
-    /// Virtual time jumps to the next wake deadline unless manager paused VM.
+    /// Run Java threads until none is runnable, without advancing virtual time.
+    /// Hosts with an event loop should use `run_scheduler_slice` to retain control.
     pub fn run_scheduler(&mut self) -> Result<usize, InterpError> {
+        self.run_scheduler_slice(usize::MAX)
+    }
+
+    /// Run at most `max_turns` cooperative turns, each capped at 1024 bytecodes.
+    /// Switch only between complete bytecodes; synchronous native calls are atomic.
+    /// Paused instances execute nothing. Sleep deadlines never advance the clock.
+    pub fn run_scheduler_slice(&mut self, max_turns: usize) -> Result<usize, InterpError> {
         if self.scheduler_mode || !self.frames.is_empty() {
             return Err(InterpError::Malformed {
                 message: "scheduler requires an idle host execution context".to_owned(),
@@ -233,7 +255,7 @@ impl<'a> Vm<'a> {
         self.scheduler_caller = self.current_thread.clone();
         self.scheduler_mode = true;
         let mut turns = 0;
-        let result = self.run_scheduler_inner(&mut turns);
+        let result = self.run_scheduler_inner(&mut turns, max_turns);
         self.scheduler_mode = false;
         self.current_thread_id = 0;
         self.current_thread = std::mem::replace(&mut self.scheduler_caller, Value::Null);
@@ -254,6 +276,10 @@ impl<'a> Vm<'a> {
             .values()
             .find(|entry| &entry.object == thread)
             .map(|entry| entry.status.clone())
+            .or_else(|| {
+                self.is_instance_of(thread, "java/lang/Thread")
+                    .then_some(ThreadStatus::New)
+            })
     }
 
     /// Active Java thread count. Direct VM execution always has synthetic main.
@@ -266,19 +292,15 @@ impl<'a> Vm<'a> {
             .count()
     }
 
-    fn run_scheduler_inner(&mut self, turns: &mut usize) -> Result<(), InterpError> {
-        loop {
+    fn run_scheduler_inner(
+        &mut self,
+        turns: &mut usize,
+        max_turns: usize,
+    ) -> Result<(), InterpError> {
+        while *turns < max_turns && !self.is_paused() {
             self.wake_scheduler_threads();
             let Some(id) = self.next_runnable_thread() else {
-                let Some(deadline) = self.next_wake_deadline() else {
-                    break;
-                };
-                if self.is_paused() {
-                    break;
-                }
-                let now = self.virtual_time_millis();
-                self.advance_virtual_time(deadline.saturating_sub(now));
-                continue;
+                break;
             };
 
             let (object, frames) = {
@@ -369,7 +391,9 @@ impl<'a> Vm<'a> {
         runnable.min()
     }
 
-    fn next_wake_deadline(&self) -> Option<u64> {
+    /// Earliest sleep/wait deadline in game milliseconds. The host advances time.
+    #[must_use]
+    pub fn next_wake_deadline(&self) -> Option<u64> {
         self.threads
             .values()
             .filter_map(|entry| match entry.status {
@@ -493,12 +517,14 @@ impl<'a> Vm<'a> {
         }
     }
 
-    pub(crate) fn sleep_current(&mut self, millis: u64) {
-        if self.scheduler_mode {
-            self.scheduler_request = Some(SchedulerRequest::Sleep(millis));
-        } else {
-            self.clock.advance(millis);
+    pub(crate) fn sleep_current(&mut self, millis: u64) -> Result<(), InterpError> {
+        if !self.scheduler_mode {
+            return Err(InterpError::Malformed {
+                message: "Thread.sleep requires scheduled Java execution".to_owned(),
+            });
         }
+        self.scheduler_request = Some(SchedulerRequest::Sleep(millis));
+        Ok(())
     }
 
     pub(crate) fn wait_current(
@@ -515,7 +541,9 @@ impl<'a> Vm<'a> {
             });
         }
         if !self.scheduler_mode {
-            return Ok(());
+            return Err(InterpError::Malformed {
+                message: "Object.wait requires scheduled Java execution".to_owned(),
+            });
         }
         self.monitors.remove(&key);
         self.monitor_owners.remove(&key);
@@ -542,9 +570,6 @@ impl<'a> Vm<'a> {
             return Err(InterpError::Monitor {
                 message: format!("notify without ownership {key:?}"),
             });
-        }
-        if !self.scheduler_mode {
-            return Ok(());
         }
         let mut woke = false;
         for entry in self.threads.values_mut() {
@@ -715,6 +740,11 @@ impl<'a> Vm<'a> {
         }
         push(&self.current_thread, &mut roots);
         push(&self.scheduler_caller, &mut roots);
+        for args in &self.native_roots {
+            for value in args {
+                push(value, &mut roots);
+            }
+        }
         for key in self.monitors.keys() {
             if let MonitorKey::Object(idx) = key
                 && *idx != usize::MAX
@@ -779,6 +809,7 @@ impl<'a> Vm<'a> {
     ) -> Result<Value, InterpError> {
         let class_name = normalize_class(class_name);
         self.ensure_class(&class_name)?;
+        let base_depth = self.frames.len();
         let outcome = self.push_call(
             &class_name,
             method_name,
@@ -790,7 +821,7 @@ impl<'a> Vm<'a> {
             // native registry issue #6: không push frame, trả ngay.
             dispatch::PushOutcome::Native(ret) => Ok(ret.unwrap_or(Value::Null)),
             dispatch::PushOutcome::PushedFrame => {
-                let ret = self.execute()?;
+                let ret = self.execute_until(base_depth)?;
                 Ok(ret.unwrap_or(Value::Null))
             }
         }
@@ -816,12 +847,13 @@ impl<'a> Vm<'a> {
             InvokeKindKind::Virtual => InvokeKind::Virtual,
             InvokeKindKind::Special => InvokeKind::Special,
         };
+        let base_depth = self.frames.len();
         let outcome = self.push_call(&class_name, method_name, descriptor, all, invoke_kind)?;
         match outcome {
             // native registry issue #6: không push frame, trả ngay.
             dispatch::PushOutcome::Native(ret) => Ok(ret.unwrap_or(Value::Null)),
             dispatch::PushOutcome::PushedFrame => {
-                let ret = self.execute()?;
+                let ret = self.execute_until(base_depth)?;
                 Ok(ret.unwrap_or(Value::Null))
             }
         }

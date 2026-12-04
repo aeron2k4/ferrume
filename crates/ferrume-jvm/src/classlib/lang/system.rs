@@ -37,15 +37,10 @@ pub(crate) fn register(vm: &mut Vm<'_>) {
     );
 }
 
-fn native_current_time_millis(_vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
-    Ok(Value::Long(current_time_millis()))
-}
-
-pub(crate) fn current_time_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or(0)
+fn native_current_time_millis(vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {
+    Ok(Value::Long(
+        vm.virtual_time_millis().min(i64::MAX as u64) as i64
+    ))
 }
 
 fn native_gc(vm: &mut Vm<'_>, _args: &[Value]) -> NativeResult {

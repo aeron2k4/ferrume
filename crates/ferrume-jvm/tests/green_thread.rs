@@ -121,20 +121,14 @@ fn two_java_threads_take_turns_at_yield_safe_point() {
 }
 
 #[test]
-fn thread_sleep_uses_instance_clock_and_pause_freezes_it() {
+fn direct_host_call_cannot_sleep_or_advance_the_game_clock() {
     let mut loader = ClassLoader::new(SystemClassLib::bundled());
     let mut vm = Vm::new(&mut loader);
+    assert!(matches!(
+        vm.invoke_static("java/lang/Thread", "sleep", "(J)V", vec![Value::Long(25)]),
+        Err(InterpError::Malformed { .. })
+    ));
     assert_eq!(vm.virtual_time_millis(), 0);
-    vm.invoke_static("java/lang/Thread", "sleep", "(J)V", vec![Value::Long(25)])
-        .unwrap();
-    assert_eq!(vm.virtual_time_millis(), 25);
-    vm.pause();
-    vm.invoke_static("java/lang/Thread", "sleep", "(J)V", vec![Value::Long(100)])
-        .unwrap();
-    assert_eq!(vm.virtual_time_millis(), 25);
-    vm.resume();
-    vm.advance_virtual_time(75);
-    assert_eq!(vm.virtual_time_millis(), 100);
 }
 
 #[test]
@@ -195,12 +189,14 @@ fn notify_wakes_one_and_notify_all_wakes_remaining_waiters() {
     let mut vm = Vm::new(&mut loader);
     let first = vm.new_object("GreenMonitorWorker").unwrap();
     let second = vm.new_object("GreenMonitorWorker").unwrap();
+    let third = vm.new_object("GreenMonitorWorker").unwrap();
     start(&mut vm, first.clone(), Some(5));
     start(&mut vm, second.clone(), Some(5));
+    start(&mut vm, third.clone(), Some(5));
     let notifier = vm.new_object("GreenMonitorWorker").unwrap();
     start(&mut vm, notifier, Some(6));
     vm.run_scheduler().unwrap();
-    assert_eq!(vm.statics()["GreenMonitorWorker"]["stage"], Value::Int(2));
+    assert_eq!(vm.statics()["GreenMonitorWorker"]["stage"], Value::Int(3));
     assert_eq!(vm.statics()["GreenMonitorWorker"]["woke"], Value::Int(1));
     assert!(matches!(
         vm.thread_status(&second),
@@ -210,8 +206,9 @@ fn notify_wakes_one_and_notify_all_wakes_remaining_waiters() {
     let notifier = vm.new_object("GreenMonitorWorker").unwrap();
     start(&mut vm, notifier, Some(7));
     vm.run_scheduler().unwrap();
-    assert_eq!(vm.statics()["GreenMonitorWorker"]["woke"], Value::Int(2));
+    assert_eq!(vm.statics()["GreenMonitorWorker"]["woke"], Value::Int(3));
     assert_eq!(vm.thread_status(&second), Some(ThreadStatus::Terminated));
+    assert_eq!(vm.thread_status(&third), Some(ThreadStatus::Terminated));
     assert!(vm.monitors().is_empty());
 }
 

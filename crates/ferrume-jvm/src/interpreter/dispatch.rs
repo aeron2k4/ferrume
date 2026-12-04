@@ -57,25 +57,42 @@ impl Vm<'_> {
 
     /// Chạy đến frame arena rỗng. Trả giá trị `*return` của frame khởi tạo.
     pub(super) fn execute(&mut self) -> Result<Option<Value>, InterpError> {
-        match self.execute_inner() {
-            Ok(v) => Ok(v),
-            Err(e) => {
-                self.unwind_release();
-                Err(e)
+        self.execute_until(0)
+    }
+
+    /// A native callback executes only its own Java frames, preserving its caller.
+    pub(super) fn execute_until(
+        &mut self,
+        base_depth: usize,
+    ) -> Result<Option<Value>, InterpError> {
+        match self.execute_inner(base_depth) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                self.unwind_release(base_depth);
+                Err(error)
             }
+        }
+    }
+
+    fn propagate_exception(&self, exception: &Value, base_depth: usize) -> InterpError {
+        if base_depth == 0 {
+            self.uncaught_exception(exception)
+        } else {
+            InterpError::Java(exception.clone())
         }
     }
 
     /// Execute one cooperative turn. A native yield/block request leaves frames
     /// intact so scheduler can save them under current Java thread.
     pub(super) fn execute_slice(&mut self) -> Result<bool, InterpError> {
+        self.turn_instructions_left = 1024;
         self.execute()?;
         Ok(self.frames.is_empty())
     }
 
-    fn execute_inner(&mut self) -> Result<Option<Value>, InterpError> {
+    fn execute_inner(&mut self, base_depth: usize) -> Result<Option<Value>, InterpError> {
         let mut top_return = None;
-        while !self.frames.is_empty() {
+        while self.frames.len() > base_depth {
             let pending_monitor = self.frames.last().and_then(|frame| {
                 if !frame.monitor_acquired {
                     frame.monitor.clone()
@@ -100,10 +117,10 @@ impl Vm<'_> {
             // **Điểm an toàn GC** (issue #8): giữa instruction; mọi giá trị heap
             // đã nằm trong frame (operand stack/locals)/static/... Không GC trong step.
             self.safe_point();
-            match self.step() {
+            match self.step(base_depth) {
                 Ok(Step::Continue) => {}
                 Ok(Step::Return(v)) => {
-                    if self.frames.is_empty() {
+                    if self.frames.len() == base_depth {
                         top_return = v;
                     }
                 }
@@ -119,15 +136,15 @@ impl Vm<'_> {
                 Err(StepError::Vm(InterpError::OutOfMemory)) => {
                     self.collect_garbage();
                     let exception = self.oom_value();
-                    if !self.unwind_to_handler(&exception) {
-                        return Err(self.uncaught_exception(&exception));
+                    if !self.unwind_to_handler(&exception, base_depth) {
+                        return Err(self.propagate_exception(&exception, base_depth));
                     }
                 }
                 Err(StepError::Vm(e)) => {
                     if let Some((class, message)) = Self::vm_exception(&e) {
                         let exception = self.new_java_exception(class, message);
-                        if !self.unwind_to_handler(&exception) {
-                            return Err(self.uncaught_exception(&exception));
+                        if !self.unwind_to_handler(&exception, base_depth) {
+                            return Err(self.propagate_exception(&exception, base_depth));
                         }
                     } else {
                         return Err(e);
@@ -137,13 +154,19 @@ impl Vm<'_> {
                 // từng frame, match class hierarchy; không frame nào có handler
                 // → UncaughtException (không sập tiến trình).
                 Err(StepError::Java(exception)) => {
-                    if !self.unwind_to_handler(&exception) {
-                        return Err(self.uncaught_exception(&exception));
+                    if !self.unwind_to_handler(&exception, base_depth) {
+                        return Err(self.propagate_exception(&exception, base_depth));
                     }
                 }
             }
-            if self.scheduler_mode && self.scheduler_request.is_some() {
-                break;
+            if self.scheduler_mode && base_depth == 0 {
+                self.turn_instructions_left = self.turn_instructions_left.saturating_sub(1);
+                if self.scheduler_request.is_some()
+                    || self.turn_instructions_left == 0
+                    || self.is_paused()
+                {
+                    break;
+                }
             }
         }
         Ok(top_return)
@@ -189,8 +212,11 @@ impl Vm<'_> {
     /// load); handler → clear operand stack, push exception, set pc, giữ frame
     /// và monitor. Không khớp → pop frame (release monitor), thử caller. Trả
     /// `false` nếu hết frame không frame nào có handler.
-    fn unwind_to_handler(&mut self, exception: &Value) -> bool {
+    fn unwind_to_handler(&mut self, exception: &Value, base_depth: usize) -> bool {
         loop {
+            if self.frames.len() <= base_depth {
+                return false;
+            }
             let Some(frame) = self.frames.last() else {
                 return false;
             };
@@ -274,8 +300,9 @@ impl Vm<'_> {
         InterpError::UncaughtException { class, message }
     }
 
-    fn unwind_release(&mut self) {
-        while let Some(mut f) = self.frames.pop() {
+    fn unwind_release(&mut self, base_depth: usize) {
+        while self.frames.len() > base_depth {
+            let mut f = self.frames.pop().expect("frame above native boundary");
             if f.monitor_acquired
                 && let Some(k) = f.monitor.take()
             {
@@ -289,14 +316,14 @@ impl Vm<'_> {
     // one instruction
     // ------------------------------------------------------------------
 
-    fn step(&mut self) -> Result<Step, StepError> {
+    fn step(&mut self, base_depth: usize) -> Result<Step, StepError> {
         let (class_name, op_pc, op) = {
             let f = self.frames.last().ok_or_else(|| InterpError::Malformed {
                 message: "no frame".to_owned(),
             })?;
             if f.pc >= f.code.len() {
                 // Natural end không `return` → return void (không verifier).
-                return self.finish_frame(None);
+                return self.finish_frame(None, base_depth);
             }
             (f.class_name.clone(), f.pc, f.code[f.pc])
         };
@@ -945,25 +972,25 @@ impl Vm<'_> {
             // ---- Returns ----
             op::IRETURN => {
                 let v = self.pop_int(pc)?;
-                return self.finish_frame(Some(Value::Int(v)));
+                return self.finish_frame(Some(Value::Int(v)), base_depth);
             }
             op::LRETURN => {
                 let v = self.pop_long(pc)?;
-                return self.finish_frame(Some(Value::Long(v)));
+                return self.finish_frame(Some(Value::Long(v)), base_depth);
             }
             op::FRETURN => {
                 let v = self.pop_float(pc)?;
-                return self.finish_frame(Some(Value::Float(v)));
+                return self.finish_frame(Some(Value::Float(v)), base_depth);
             }
             op::DRETURN => {
                 let v = self.pop_double(pc)?;
-                return self.finish_frame(Some(Value::Double(v)));
+                return self.finish_frame(Some(Value::Double(v)), base_depth);
             }
             op::ARETURN => {
                 let v = self.pop_ref(pc)?;
-                return self.finish_frame(Some(v));
+                return self.finish_frame(Some(v), base_depth);
             }
-            op::RETURN => return self.finish_frame(None),
+            op::RETURN => return self.finish_frame(None, base_depth),
 
             // ---- Fields ----
             op::GETSTATIC => {
@@ -1118,7 +1145,7 @@ impl Vm<'_> {
     // frame pop
     // ------------------------------------------------------------------
 
-    fn finish_frame(&mut self, ret: Option<Value>) -> Result<Step, StepError> {
+    fn finish_frame(&mut self, ret: Option<Value>, base_depth: usize) -> Result<Step, StepError> {
         let mut frame = self.frames.pop().ok_or_else(|| InterpError::Malformed {
             message: "return with no frame".to_owned(),
         })?;
@@ -1129,7 +1156,9 @@ impl Vm<'_> {
         }
         frame.monitor_acquired = false;
         self.last_frame = Some(frame.clone());
-        if let Some(v) = &ret
+        // Native callbacks return through execute_until, not the Java caller's stack.
+        if self.frames.len() > base_depth
+            && let Some(v) = &ret
             && let Some(caller) = self.frames.last_mut()
         {
             caller.operand_stack.push(v.clone());
@@ -1232,7 +1261,10 @@ impl Vm<'_> {
             .or_else(|| self.natives.get(named_class, name, descriptor))
         {
             // native method không được chặn VM: đồng bộ, trả ngay.
-            let ret = native(self, &args)?;
+            self.native_roots.push(args.clone());
+            let result = native(self, &args);
+            self.native_roots.pop();
+            let ret = result?;
             let returns_void = parse_method_descriptor(descriptor)
                 .map(|md| matches!(md.returns, super::descriptor::ReturnType::Void))
                 .unwrap_or(false);

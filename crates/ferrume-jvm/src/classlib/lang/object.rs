@@ -144,12 +144,13 @@ fn native_object_wait(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
         return Err(throw_java(vm, super::super::ILLEGAL_ARGUMENT, None));
     }
     vm.wait_current(&object, millis as u64, nanos as u32)
-        .map_err(|_| {
-            throw_java(
+        .map_err(|error| match error {
+            InterpError::Monitor { .. } => throw_java(
                 vm,
                 super::super::ILLEGAL_MONITOR_STATE,
                 Some("not owner".into()),
-            )
+            ),
+            other => other,
         })?;
     Ok(Value::Null)
 }

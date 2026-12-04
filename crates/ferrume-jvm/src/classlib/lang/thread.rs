@@ -151,7 +151,7 @@ fn native_thread_sleep(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     if millis < 0 {
         return Err(throw_java(vm, ILLEGAL_ARGUMENT, Some("timeout < 0".into())));
     }
-    vm.sleep_current(millis as u64);
+    vm.sleep_current(millis as u64)?;
     Ok(Value::Null)
 }
 
@@ -166,8 +166,6 @@ fn native_thread_start(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     }
     vm.start_thread(this.clone())
         .map_err(|error| native_error(error.to_string()))?;
-    set_field(vm, &this, "started", Value::Int(1));
-    set_field(vm, &this, "alive", Value::Int(1));
     Ok(Value::Null)
 }
 
