@@ -190,7 +190,10 @@ fn run_command(
 
     let mut loader = ClassLoader::new(SystemClassLib::bundled());
     loader.set_application_jar_source(appjar);
+    let mixer = ferrume_audio::AudioMixer::new();
     let mut vm = Vm::new(&mut loader);
+    vm.set_audio_mixer(mixer.handle());
+    ferrume_midp::register_audio_natives(&mut vm);
     let mut manager = MidletManager::new(descriptor);
     manager.start(&mut vm).map_err(|e| e.to_string())?;
     let display = ferrume_midp::lcdui::DisplayHandle::from_vm(&vm)
@@ -207,7 +210,11 @@ fn run_command(
     } else {
         display
             .pump(&mut vm, &mut ferrume_core::EventQueue::new(256))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if !mixer.wait_until_idle(std::time::Duration::from_secs(601)) {
+            return Err("audio playback did not finish within 10 minutes".to_owned());
+        }
+        Ok(())
     }
 }
 
