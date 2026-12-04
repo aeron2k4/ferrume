@@ -218,3 +218,54 @@ fn native_payload_is_collected_with_owner_before_slot_reuse() {
             .is_none()
     );
 }
+
+#[test]
+fn base_native_does_not_replace_java_override() {
+    use ferrume_jvm::classloader::classgen::ClassCode;
+    let mut loader = ClassLoader::with_bundled_system_lib();
+    loader.insert_system_class(
+        "Base",
+        emit_class_with_methods(
+            "Base",
+            Some("java/lang/Object"),
+            ACC_PUBLIC,
+            &[],
+            &[ClassMethod {
+                name: "value".into(),
+                descriptor: "()I".into(),
+                access_flags: ACC_PUBLIC | ACC_NATIVE,
+                code: None,
+            }],
+        ),
+    );
+    loader.insert_system_class(
+        "Child",
+        emit_class_with_methods(
+            "Child",
+            Some("Base"),
+            ACC_PUBLIC,
+            &[],
+            &[ClassMethod {
+                name: "value".into(),
+                descriptor: "()I".into(),
+                access_flags: ACC_PUBLIC,
+                code: Some(ClassCode::simple(vec![0x08, 0xac])),
+            }],
+        ),
+    );
+    let mut vm = Vm::new(&mut loader);
+    vm.register_native("Base", "value", "()I", |_vm, _args| Ok(Value::Int(99)));
+    let receiver = vm.new_object("Child").unwrap();
+    assert_eq!(
+        vm.invoke_virtual(
+            "Base",
+            "value",
+            "()I",
+            receiver,
+            vec![],
+            ferrume_jvm::interpreter::InvokeKindKind::Virtual
+        )
+        .unwrap(),
+        Value::Int(5)
+    );
+}

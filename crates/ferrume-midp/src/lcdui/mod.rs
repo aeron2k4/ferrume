@@ -1,6 +1,7 @@
 //! Clean-room MIDP 2.0 LCDUI. API and behavior follow the JSR 118 documentation.
 //! The rasterizer is independent of the winit/wgpu presentation layer.
 
+mod display;
 mod font;
 mod graphics;
 mod image;
@@ -10,14 +11,16 @@ use std::rc::Rc;
 
 use ferrume_gfx::{Font, GfxError, Graphics, Image};
 use ferrume_jvm::classloader::classgen::{
-    ACC_FINAL, ACC_NATIVE, ACC_PUBLIC, ACC_STATIC, ACC_SUPER, ClassField, ClassMethod,
-    ConstantValue, emit_class_with_methods,
+    ACC_ABSTRACT, ACC_FINAL, ACC_NATIVE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC, ACC_SUPER,
+    ClassField, ClassMethod, ConstantValue, emit_class_with_methods,
 };
 use ferrume_jvm::interpreter::{ArrayKind, HeapEntry, InterpError, NativeFn, ObjRef, Value, Vm};
 
 pub(crate) const FONT: &str = "javax/microedition/lcdui/Font";
 pub(crate) const IMAGE: &str = "javax/microedition/lcdui/Image";
 pub(crate) const GRAPHICS: &str = "javax/microedition/lcdui/Graphics";
+pub use display::DisplayHandle;
+
 type NativeResult = Result<Value, InterpError>;
 type Binding = (&'static str, &'static str, NativeFn, u16);
 type ImageData = Rc<RefCell<Image>>;
@@ -45,10 +48,34 @@ pub fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
     let default_font = font::new_font(vm, Font::default())?;
     vm.retain_external_root(&default_font);
     vm.set_native_state(RasterState { default_font });
+    display::register(vm)?;
     Ok(())
 }
 
+/// Release Java display roots when the owning MIDlet finishes or fails.
+pub(crate) fn reset(vm: &mut Vm<'_>) {
+    display::reset(vm);
+}
+
 fn register_class(vm: &mut Vm<'_>, class: &str, constants: &[(&str, i32)], methods: &[Binding]) {
+    register_type(
+        vm,
+        class,
+        "java/lang/Object",
+        ACC_PUBLIC | ACC_SUPER,
+        constants,
+        methods,
+    );
+}
+
+fn register_type(
+    vm: &mut Vm<'_>,
+    class: &str,
+    parent: &str,
+    flags: u16,
+    constants: &[(&str, i32)],
+    methods: &[Binding],
+) {
     let fields: Vec<ClassField> = constants
         .iter()
         .map(|&(name, value)| ClassField {
@@ -63,22 +90,22 @@ fn register_class(vm: &mut Vm<'_>, class: &str, constants: &[(&str, i32)], metho
         .map(|&(name, descriptor, _, flags)| ClassMethod {
             name: name.into(),
             descriptor: descriptor.into(),
-            access_flags: flags | ACC_NATIVE,
+            access_flags: if flags & ACC_ABSTRACT == 0 {
+                flags | ACC_NATIVE
+            } else {
+                flags
+            },
             code: None,
         })
         .collect();
     vm.loader_mut().insert_system_class(
         class,
-        emit_class_with_methods(
-            class,
-            Some("java/lang/Object"),
-            ACC_PUBLIC | ACC_SUPER,
-            &fields,
-            &declarations,
-        ),
+        emit_class_with_methods(class, Some(parent), flags, &fields, &declarations),
     );
-    for &(name, descriptor, function, _) in methods {
-        vm.register_native(class, name, descriptor, function);
+    for &(name, descriptor, function, flags) in methods {
+        if flags & ACC_ABSTRACT == 0 {
+            vm.register_native(class, name, descriptor, function);
+        }
     }
 }
 

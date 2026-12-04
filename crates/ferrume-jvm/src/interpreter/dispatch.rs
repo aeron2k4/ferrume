@@ -1219,7 +1219,7 @@ impl Vm<'_> {
     ///
     /// **Native method registry (issue #6):** method không có `Code` / `ACC_NATIVE`
     /// → tra registry theo `defining_class + name + descriptor` (fallback
-    /// `named_class`); native khớp → chạy đồng bộ, trả [`PushOutcome::Native`],
+    /// `named_class` khi chưa resolve được method); native khớp → chạy đồng bộ, trả [`PushOutcome::Native`],
     /// không push frame. Native **không được chặn VM**. Không khớp →
     /// [`InterpError::NoCode`].
     pub(super) fn push_call(
@@ -1256,11 +1256,7 @@ impl Vm<'_> {
         let defining_class = found
             .as_ref()
             .map_or_else(|| named_class.to_owned(), |(c, _)| c.clone());
-        if let Some(native) = self
-            .natives
-            .get(&defining_class, name, descriptor)
-            .or_else(|| self.natives.get(named_class, name, descriptor))
-        {
+        if let Some(native) = self.natives.get(&defining_class, name, descriptor) {
             // native method không được chặn VM: đồng bộ, trả ngay.
             // Arguments have been popped from the Java caller. Preserve them
             // across safe points in a reentrant callback, including exceptions.

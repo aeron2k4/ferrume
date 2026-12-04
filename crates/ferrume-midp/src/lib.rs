@@ -301,6 +301,10 @@ impl MidletManager {
         }
 
         native::register_minimal_natives(vm);
+        lcdui::register(vm).map_err(|error| MidletError::ClassLoad {
+            class: "javax/microedition/lcdui/Display".into(),
+            cause: error.to_string(),
+        })?;
         let class = self.descriptor.class_name().to_owned();
         let instance = match vm.new_object(&class) {
             Ok(instance) => instance,
@@ -357,6 +361,7 @@ impl MidletManager {
                     "(Z)V",
                     vec![Value::Int(i32::from(unconditional))],
                 )?;
+                lcdui::reset(vm);
                 self.release_instance(vm);
                 self.state = MidletState::Destroyed;
                 Ok(())
@@ -399,6 +404,7 @@ impl MidletManager {
     }
 
     fn fail(&mut self, vm: &mut Vm<'_>) {
+        lcdui::reset(vm);
         self.release_instance(vm);
         self.state = MidletState::Failed;
     }
