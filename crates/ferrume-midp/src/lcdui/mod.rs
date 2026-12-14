@@ -21,8 +21,8 @@ pub(crate) const IMAGE: &str = "javax/microedition/lcdui/Image";
 pub(crate) const GRAPHICS: &str = "javax/microedition/lcdui/Graphics";
 pub use display::DisplayHandle;
 
-type NativeResult = Result<Value, InterpError>;
-type Binding = (&'static str, &'static str, NativeFn, u16);
+pub(crate) type NativeResult = Result<Value, InterpError>;
+pub(crate) type Binding = (&'static str, &'static str, NativeFn, u16);
 type ImageData = Rc<RefCell<Image>>;
 type GraphicsData = Rc<RefCell<GraphicsTarget>>;
 
@@ -57,7 +57,12 @@ pub(crate) fn reset(vm: &mut Vm<'_>) {
     display::reset(vm);
 }
 
-fn register_class(vm: &mut Vm<'_>, class: &str, constants: &[(&str, i32)], methods: &[Binding]) {
+pub(crate) fn register_class(
+    vm: &mut Vm<'_>,
+    class: &str,
+    constants: &[(&str, i32)],
+    methods: &[Binding],
+) {
     register_type(
         vm,
         class,
@@ -68,7 +73,7 @@ fn register_class(vm: &mut Vm<'_>, class: &str, constants: &[(&str, i32)], metho
     );
 }
 
-fn register_type(
+pub(crate) fn register_type(
     vm: &mut Vm<'_>,
     class: &str,
     parent: &str,
@@ -109,13 +114,13 @@ fn register_type(
     }
 }
 
-fn int(args: &[Value], index: usize) -> Result<i32, InterpError> {
+pub(crate) fn int(args: &[Value], index: usize) -> Result<i32, InterpError> {
     args.get(index)
         .and_then(|v| v.as_int().ok())
         .ok_or_else(|| error("missing integer argument"))
 }
 
-fn reference(value: &Value) -> Result<ObjRef, InterpError> {
+pub(crate) fn reference(value: &Value) -> Result<ObjRef, InterpError> {
     value
         .as_reference()
         .map_err(error)?
@@ -128,11 +133,11 @@ fn error(message: impl Into<String>) -> InterpError {
     }
 }
 
-fn java_error(vm: &mut Vm<'_>, class: &str) -> InterpError {
+pub(crate) fn java_error(vm: &mut Vm<'_>, class: &str) -> InterpError {
     InterpError::Java(vm.new_java_exception(class, None))
 }
 
-fn illegal(vm: &mut Vm<'_>) -> InterpError {
+pub(crate) fn illegal(vm: &mut Vm<'_>) -> InterpError {
     java_error(vm, "java/lang/IllegalArgumentException")
 }
 
@@ -149,7 +154,7 @@ fn payload<T: Clone + 'static>(vm: &Vm<'_>, object: &Value) -> Result<T, InterpE
         .ok_or_else(|| error("missing LCDUI object payload"))
 }
 
-fn field(vm: &Vm<'_>, object: &Value, name: &str) -> Value {
+pub(crate) fn field(vm: &Vm<'_>, object: &Value, name: &str) -> Value {
     if let Ok(reference) = reference(object)
         && let Some(HeapEntry::Object(object)) = vm.heap().get(reference)
     {
@@ -158,7 +163,7 @@ fn field(vm: &Vm<'_>, object: &Value, name: &str) -> Value {
     Value::Null
 }
 
-fn set_field(vm: &mut Vm<'_>, object: &Value, name: &str, value: Value) {
+pub(crate) fn set_field(vm: &mut Vm<'_>, object: &Value, name: &str, value: Value) {
     if let Ok(reference) = reference(object)
         && let Some(HeapEntry::Object(object)) = vm.heap_mut().get_mut(reference)
     {
@@ -171,7 +176,7 @@ fn default_font(vm: &Vm<'_>) -> Value {
         .map_or(Value::Null, |state| state.default_font.clone())
 }
 
-fn string(vm: &Vm<'_>, value: &Value) -> Result<String, InterpError> {
+pub(crate) fn string(vm: &Vm<'_>, value: &Value) -> Result<String, InterpError> {
     match vm.heap().get(reference(value)?) {
         Some(HeapEntry::String(text)) => Ok(text.clone()),
         Some(HeapEntry::Object(object)) => {
@@ -181,7 +186,7 @@ fn string(vm: &Vm<'_>, value: &Value) -> Result<String, InterpError> {
     }
 }
 
-fn array(vm: &Vm<'_>, value: &Value, kind: ArrayKind) -> Result<Vec<i32>, InterpError> {
+pub(crate) fn array(vm: &Vm<'_>, value: &Value, kind: ArrayKind) -> Result<Vec<i32>, InterpError> {
     match vm.heap().get(reference(value)?) {
         Some(HeapEntry::Array(array)) if array.kind == kind => array
             .elements
@@ -192,7 +197,7 @@ fn array(vm: &Vm<'_>, value: &Value, kind: ArrayKind) -> Result<Vec<i32>, Interp
     }
 }
 
-fn range(
+pub(crate) fn range(
     vm: &mut Vm<'_>,
     size: usize,
     offset: i32,

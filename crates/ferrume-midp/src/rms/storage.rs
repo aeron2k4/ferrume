@@ -81,7 +81,14 @@ impl Store {
 
 pub struct Directory {
     root: PathBuf,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        // A concurrent fork may briefly hold a duplicate file descriptor.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Directory {
@@ -94,7 +101,7 @@ impl Directory {
             .write(true)
             .open(root.join("rms.lock"))?;
         lock.try_lock()?;
-        Ok(Self { root, _lock: lock })
+        Ok(Self { root, lock })
     }
 
     // A MIDP store name may contain separators, NUL, or differ only by case.
