@@ -13,6 +13,15 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 pub fn build(directory: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    build_sample(directory, "canvas", "CanvasDemo", "DemoCanvas")
+}
+
+pub fn build_sample(
+    directory: &Path,
+    folder: &str,
+    main: &str,
+    screen: &str,
+) -> Result<PathBuf, Box<dyn Error>> {
     let sdk = directory.join("sdk");
     let classes = directory.join("classes");
     fs::create_dir_all(&classes)?;
@@ -20,6 +29,7 @@ pub fn build(directory: &Path) -> Result<PathBuf, Box<dyn Error>> {
     let mut vm = Vm::new(&mut loader);
     native::register_minimal_natives(&mut vm);
     ferrume_midp::lcdui::register(&mut vm)?;
+    ferrume_midp::rms::register(&mut vm, None)?;
     for name in [
         "javax/microedition/midlet/MIDlet",
         "javax/microedition/lcdui/Display",
@@ -28,6 +38,16 @@ pub fn build(directory: &Path) -> Result<PathBuf, Box<dyn Error>> {
         "javax/microedition/lcdui/Graphics",
         "javax/microedition/lcdui/Image",
         "javax/microedition/lcdui/Font",
+        "javax/microedition/lcdui/game/GameCanvas",
+        "javax/microedition/lcdui/game/Layer",
+        "javax/microedition/lcdui/game/LayerManager",
+        "javax/microedition/lcdui/game/Sprite",
+        "javax/microedition/lcdui/game/TiledLayer",
+        "javax/microedition/rms/RecordStore",
+        "javax/microedition/rms/RecordEnumeration",
+        "javax/microedition/rms/RecordComparator",
+        "javax/microedition/rms/RecordFilter",
+        "javax/microedition/rms/RecordStoreException",
     ] {
         let path = sdk.join(format!("{name}.class"));
         fs::create_dir_all(path.parent().ok_or("class path has no parent")?)?;
@@ -38,7 +58,8 @@ pub fn build(directory: &Path) -> Result<PathBuf, Box<dyn Error>> {
                 .ok_or("missing generated API")?,
         )?;
     }
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/canvas/CanvasDemo.java");
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../samples/{folder}/{main}.java"));
     let output = Command::new("javac")
         .args(["--release", "8", "-Xlint:-options", "-classpath"])
         .arg(&sdk)
@@ -49,20 +70,25 @@ pub fn build(directory: &Path) -> Result<PathBuf, Box<dyn Error>> {
     if !output.status.success() {
         return Err(format!("javac failed: {}", String::from_utf8_lossy(&output.stderr)).into());
     }
-    let jar_path = directory.join("CanvasDemo.jar");
+    let jar_path = directory.join(format!("{main}.jar"));
     let mut jar = ZipWriter::new(fs::File::create(&jar_path)?);
     let options = SimpleFileOptions::default();
     jar.start_file("META-INF/MANIFEST.MF", options)?;
-    jar.write_all(b"Manifest-Version: 1.0\r\nMIDlet-Name: FerruME Canvas\r\nMIDlet-Version: 1.0.0\r\nMIDlet-Vendor: FerruME\r\nMIDlet-1: Canvas Demo, , sample.CanvasDemo\r\nMicroEdition-Configuration: CLDC-1.1\r\nMicroEdition-Profile: MIDP-2.0\r\n\r\n")?;
+    write!(
+        jar,
+        "Manifest-Version: 1.0\r\nMIDlet-Name: FerruME {main}\r\nMIDlet-Version: 1.0.0\r\nMIDlet-Vendor: FerruME\r\nMIDlet-1: {main}, , sample.{main}\r\nMicroEdition-Configuration: CLDC-1.1\r\nMicroEdition-Profile: MIDP-2.0\r\n\r\n"
+    )?;
     for name in [
-        "sample/CanvasDemo.class",
-        "sample/CanvasDemo$DemoCanvas.class",
+        format!("sample/{main}.class"),
+        format!("sample/{main}${screen}.class"),
     ] {
-        jar.start_file(name, options)?;
+        jar.start_file(&name, options)?;
         jar.write_all(&fs::read(classes.join(name))?)?;
     }
-    jar.start_file("badge.png", options)?;
-    jar.write_all(&badge_png()?)?;
+    if folder == "canvas" {
+        jar.start_file("badge.png", options)?;
+        jar.write_all(&badge_png()?)?;
+    }
     jar.finish()?;
     Ok(jar_path)
 }
