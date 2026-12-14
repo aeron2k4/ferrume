@@ -50,6 +50,24 @@ fn loader_with_empty(name: &str) -> ClassLoader {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn execution_timeout_is_opt_in_and_resets_between_dispatches() {
+    use ferrume_jvm::interpreter::InterpError;
+    use std::time::Duration;
+
+    let mut loader = loader_with_empty("T");
+    let mut vm = Vm::new(&mut loader);
+    let code = vec![op::NOP; 100_000];
+    vm.run_code("T", code.clone(), vec![], 1).unwrap();
+    vm.set_execution_timeout(Duration::ZERO);
+    assert!(matches!(
+        vm.run_code("T", code, vec![], 1),
+        Err(InterpError::ExecutionTimeout)
+    ));
+    vm.set_execution_timeout(Duration::from_secs(1));
+    vm.run_code("T", vec![op::RETURN], vec![], 1).unwrap();
+}
+
+#[test]
 fn handwritten_arithmetic_stack_and_locals() {
     let mut loader = loader_with_empty("T");
     let mut vm = Vm::new(&mut loader);

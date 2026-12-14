@@ -55,6 +55,12 @@ impl Vm<'_> {
     // execute loop
     // ------------------------------------------------------------------
 
+    /// Bound each outer dispatch, including Java reentered through native calls.
+    /// Disabled by default. Checks run between instructions, never inside native code.
+    pub fn set_execution_timeout(&mut self, timeout: std::time::Duration) {
+        self.execution_timeout = Some(timeout);
+    }
+
     /// Chạy đến frame arena rỗng. Trả giá trị `*return` của frame khởi tạo.
     pub(super) fn execute(&mut self) -> Result<Option<Value>, InterpError> {
         self.execute_until(0)
@@ -66,7 +72,15 @@ impl Vm<'_> {
         &mut self,
         base_depth: usize,
     ) -> Result<Option<Value>, InterpError> {
-        match self.execute_inner(base_depth) {
+        let outer = self.execution_started.is_none();
+        if outer && self.execution_timeout.is_some() {
+            self.execution_started = Some(std::time::Instant::now());
+        }
+        let result = self.execute_inner(base_depth);
+        if outer {
+            self.execution_started = None;
+        }
+        match result {
             Ok(value) => Ok(value),
             Err(error) => {
                 self.unwind_release(base_depth);
@@ -93,7 +107,16 @@ impl Vm<'_> {
 
     fn execute_inner(&mut self, base_depth: usize) -> Result<Option<Value>, InterpError> {
         let mut top_return = None;
+        let limit = self.execution_started.zip(self.execution_timeout);
+        let mut tick = 0u8;
         while self.frames.len() > base_depth {
+            // Sample every 256 instructions to avoid a clock read on every step.
+            if let Some((start, timeout)) = limit {
+                if tick == 0 && start.elapsed() >= timeout {
+                    return Err(InterpError::ExecutionTimeout);
+                }
+                tick = tick.wrapping_add(1);
+            }
             let pending_monitor = self.frames.last().and_then(|frame| {
                 if !frame.monitor_acquired {
                     frame.monitor.clone()

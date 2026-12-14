@@ -106,6 +106,9 @@ pub struct Vm<'a> {
     scheduler_request: Option<SchedulerRequest>,
     /// Bytecodes left in the current cooperative turn. Native calls are atomic.
     turn_instructions_left: usize,
+    /// Optional wall-clock limit shared by nested Java callbacks.
+    execution_timeout: Option<std::time::Duration>,
+    execution_started: Option<std::time::Instant>,
     /// Arguments held by synchronous native calls remain GC roots.
     native_roots: Vec<Vec<Value>>,
     /// Monitor owner per instance. `monitors` remains the public reentrant count.
@@ -165,6 +168,8 @@ impl<'a> Vm<'a> {
             scheduler_mode: false,
             scheduler_request: None,
             turn_instructions_left: 0,
+            execution_timeout: None,
+            execution_started: None,
             native_roots: Vec::new(),
             monitor_owners: BTreeMap::new(),
             native_state: HashMap::new(),

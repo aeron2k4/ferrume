@@ -62,6 +62,8 @@ fn run(
     let mixer = ferrume_audio::AudioMixer::new();
     let mut vm = Vm::new(&mut loader);
     vm.set_native_state(log);
+    // Keep lifecycle acknowledgements, display pumping and worker joins bounded.
+    vm.set_execution_timeout(Duration::from_secs(1));
     vm.set_audio_mixer(mixer.handle());
     ferrume_midp::register_audio_natives(&mut vm);
     let mut midlet = MidletManager::new(descriptor);
