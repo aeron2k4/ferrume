@@ -5,6 +5,7 @@ const HELP: &str = "Manager reads one command per line. Quote paths with spaces.
   create PATH [CLASS]   create a stopped instance and print its ID
   list                  show IDs, states and applications
   start ID | pause ID | resume ID | stop ID
+  logs ID               show recent console output for one instance
   clone ID              copy settings into a new stopped instance
   export ID FILE        write versioned JSON
   import FILE           load JSON into a new stopped instance
@@ -78,6 +79,12 @@ fn execute(manager: &mut Manager, line: &str) -> Result<bool, String> {
         ["pause", value] => manager.pause(id(value)?)?,
         ["resume", value] => manager.resume(id(value)?)?,
         ["stop", value] => manager.stop(id(value)?)?,
+        ["logs", value] => {
+            let id = id(value)?;
+            for line in manager.logs(id)?.lines() {
+                println!("[{id}] {line}");
+            }
+        }
         ["command", value] => println!("{}", manager.config(id(value)?)?.command()?),
         ["export", value, file] => {
             let json = manager.config(id(value)?)?.export()?;

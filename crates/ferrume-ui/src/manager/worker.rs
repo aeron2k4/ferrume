@@ -1,5 +1,5 @@
 use super::{InstanceConfig, load_application};
-use ferrume_core::EventQueue;
+use ferrume_core::{EventQueue, InstanceLog};
 use ferrume_jvm::interpreter::Vm;
 use ferrume_midp::{MidletManager, lcdui::DisplayHandle};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -19,12 +19,12 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn spawn(id: usize, config: InstanceConfig) -> Result<Self, String> {
+    pub(super) fn spawn(log: InstanceLog, config: InstanceConfig) -> Result<Self, String> {
         let (actions, requests) = mpsc::channel();
         let (ack, ready) = mpsc::channel();
         let handle = thread::Builder::new()
-            .name(format!("ferrume-{id}"))
-            .spawn(move || run(config, requests, ack))
+            .name(format!("ferrume-{}", log.label()))
+            .spawn(move || run(config, log, requests, ack))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             actions,
@@ -51,10 +51,16 @@ impl Worker {
     }
 }
 
-fn run(config: InstanceConfig, requests: Receiver<Action>, ack: Sender<()>) -> Result<(), String> {
+fn run(
+    config: InstanceConfig,
+    log: InstanceLog,
+    requests: Receiver<Action>,
+    ack: Sender<()>,
+) -> Result<(), String> {
     let (mut loader, descriptor) = load_application(&config.path, config.class.as_deref())?;
     let mixer = ferrume_audio::AudioMixer::new();
     let mut vm = Vm::new(&mut loader);
+    vm.set_native_state(log);
     vm.set_audio_mixer(mixer.handle());
     ferrume_midp::register_audio_natives(&mut vm);
     let mut midlet = MidletManager::new(descriptor);

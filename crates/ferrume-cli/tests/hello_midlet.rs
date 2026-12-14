@@ -175,6 +175,8 @@ pause 1
 list
 resume 1
 stop 2
+logs 2
+logs 1
 export 1 'my settings.json'
 import 'my settings.json'
 command 3
@@ -193,6 +195,7 @@ quit\n",
         "{stdout}"
     );
     assert_eq!(stdout.matches("Hello World").count(), 3);
+    assert!(stdout.contains("[2] Hello World\n[1] Hello World\n[1] Hello World\n"));
     let command = stdout
         .lines()
         .find(|s| s.starts_with("ferrume-cli run "))
