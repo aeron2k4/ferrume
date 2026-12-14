@@ -1,4 +1,5 @@
 //! MIDP record stores scoped to a single running suite.
+mod enumeration;
 mod storage;
 
 use crate::lcdui::*;
@@ -47,6 +48,7 @@ pub fn register(vm: &mut Vm<'_>, directory: Option<&Path>) -> std::io::Result<()
             ],
         );
     }
+    enumeration::register(vm);
     const S: u16 = P | ACC_STATIC;
     register_class(
         vm,
@@ -73,6 +75,12 @@ pub fn register(vm: &mut Vm<'_>, directory: Option<&Path>) -> std::io::Result<()
                 S,
             ),
             ("closeRecordStore", "()V", close, P),
+            (
+                "enumerateRecords",
+                "(Ljavax/microedition/rms/RecordFilter;Ljavax/microedition/rms/RecordComparator;Z)Ljavax/microedition/rms/RecordEnumeration;",
+                enumeration::create,
+                P,
+            ),
             ("getName", "()Ljava/lang/String;", name, P),
             (
                 "getNumRecords",
