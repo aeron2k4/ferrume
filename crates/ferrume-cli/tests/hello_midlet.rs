@@ -182,7 +182,7 @@ fn manager_cli_round_trips_and_replays_a_launch() {
         .take()
         .unwrap()
         .write_all(
-            b"create 'hello world.class' HelloMIDlet --allow-http --width 176 --height 220 --heap-slots 8192 --no-audio
+            b"create 'hello world.class' HelloMIDlet --allow-http --width 176 --height 220 --heap-slots 8192 --no-audio --rms-dir 'saved games'
 start 1
 clone 1
 start 2
@@ -194,6 +194,8 @@ resume 1
 stop 2
 logs 2
 logs 1
+start 2
+stop 2
 export 1 'my settings.json'
 import 'my settings.json'
 command 3
@@ -223,6 +225,9 @@ quit\n",
         .find(|s| s.starts_with("ferrume-cli run "))
         .unwrap();
     let args = shlex::split(command).unwrap();
+    assert!(dir.join("saved games/rms.lock").is_file());
+    assert!(dir.join("saved games/clone-1/rms.lock").is_file());
+    assert!(args.windows(2).any(|a| a == ["--rms-dir", "saved games"]));
     assert!(args.iter().any(|arg| arg == "--allow-http"));
     assert!(!args.iter().any(|arg| arg == "--allow-socket"));
     let replay = Command::new(exe)

@@ -2,7 +2,7 @@ use ferrume_ui::manager::{InstanceConfig, Manager};
 use std::io::{self, IsTerminal, Write};
 
 const HELP: &str = "Manager reads one command per line. Quote paths with spaces.
-  create PATH [CLASS] [--width N] [--height N] [--heap-slots N] [--no-audio]
+  create PATH [CLASS] [--width N] [--height N] [--heap-slots N] [--no-audio] [--rms-dir DIR]
          [--resizable] [--allow-http] [--allow-socket]   create a stopped instance and print its ID
   list                  show IDs, states and applications
   start ID | pause ID | resume ID | stop ID

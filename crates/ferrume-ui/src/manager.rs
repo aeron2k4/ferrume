@@ -119,7 +119,22 @@ impl Manager {
     }
 
     pub fn duplicate(&mut self, id: usize) -> Result<usize, String> {
-        let config = self.config(id)?.clone();
+        let mut config = self.config(id)?.clone();
+        if let Some(root) = &config.rms_dir {
+            std::fs::create_dir_all(root).map_err(|e| format!("RMS directory: {e}"))?;
+            // Reserve a fresh directory even across concurrent Manager sessions.
+            for n in 1u64.. {
+                let path = std::path::Path::new(root).join(format!("clone-{n}"));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => {
+                        config.rms_dir = Some(path.display().to_string());
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(format!("RMS clone directory: {e}")),
+                }
+            }
+        }
         self.create(config)
     }
 
