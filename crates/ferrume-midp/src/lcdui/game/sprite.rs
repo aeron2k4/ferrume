@@ -1,4 +1,5 @@
 use super::*;
+mod collision;
 const SPRITE: &str = "javax/microedition/lcdui/game/Sprite";
 #[derive(Clone)]
 struct Sprite {
@@ -7,6 +8,7 @@ struct Sprite {
     frame: i32,
     transform: i32,
     origin: (i32, i32),
+    collision: [i32; 4],
 }
 type Actor = Rc<RefCell<Sprite>>;
 fn actor(vm: &Vm<'_>, a: &[Value]) -> Result<Actor, InterpError> {
@@ -139,6 +141,25 @@ pub(super) fn register(vm: &mut Vm<'_>) {
             ),
             ("setTransform", "(I)V", transform, P),
             ("paint", PAINT, paint, P),
+            ("defineCollisionRectangle", "(IIII)V", collision::define, P),
+            (
+                "collidesWith",
+                "(Ljavax/microedition/lcdui/game/Sprite;Z)Z",
+                collision::sprite,
+                P,
+            ),
+            (
+                "collidesWith",
+                "(Ljavax/microedition/lcdui/game/TiledLayer;Z)Z",
+                collision::tiles,
+                P,
+            ),
+            (
+                "collidesWith",
+                "(Ljavax/microedition/lcdui/Image;IIZ)Z",
+                collision::image,
+                P,
+            ),
         ],
     );
 }
@@ -157,6 +178,7 @@ fn init(vm: &mut Vm<'_>, a: &[Value]) -> NativeResult {
         frame: 0,
         transform: 0,
         origin: (0, 0),
+        collision: [0, 0, w, h],
     };
     dimensions(vm, &a[0], w, h);
     vm.attach_native(reference(&a[0])?, Rc::new(RefCell::new(sprite)));
@@ -213,6 +235,9 @@ fn replace(vm: &mut Vm<'_>, a: &[Value]) -> NativeResult {
         s.frame = 0;
         s.sequence = None;
     }
+    if (sheet.w, sheet.h) != (s.sheet.w, s.sheet.h) {
+        s.collision = [0, 0, sheet.w, sheet.h];
+    }
     s.sheet = sheet;
     s.place(vm, &a[0], origin)
 }
@@ -247,6 +272,29 @@ fn paint(vm: &mut Vm<'_>, a: &[Value]) -> NativeResult {
 mod tests {
     use super::*;
     use Value::Int;
+    #[test]
+    fn collisions_respect_alpha_transform_and_visibility() {
+        let mut loader = ferrume_jvm::classloader::ClassLoader::with_bundled_system_lib();
+        let mut vm = Vm::new(&mut loader);
+        super::super::super::register(&mut vm).unwrap();
+        let obj = vm.new_object(SPRITE).unwrap();
+        let image = vm.new_object(IMAGE).unwrap();
+        let pixels = Image::from_argb(2, 1, &[0xffffffff, 0], true).unwrap();
+        vm.attach_native(reference(&image).unwrap(), Rc::new(RefCell::new(pixels)));
+        init(&mut vm, &[obj.clone(), image]).unwrap();
+        let other = vm.new_object(SPRITE).unwrap();
+        copy(&mut vm, &[other.clone(), obj.clone()]).unwrap();
+        transform(&mut vm, &[other.clone(), Int(2)]).unwrap();
+        position(&mut vm, &other, 0, 0).unwrap();
+        let mut args = [obj, other, Int(0)];
+        assert_eq!(collision::sprite(&mut vm, &args).unwrap(), Int(1));
+        args[2] = Int(1);
+        assert_eq!(collision::sprite(&mut vm, &args).unwrap(), Int(0));
+        position(&mut vm, &args[1], -1, 0).unwrap();
+        assert_eq!(collision::sprite(&mut vm, &args).unwrap(), Int(1));
+        set_field(&mut vm, &args[1], "$visible", Int(0));
+        assert_eq!(collision::sprite(&mut vm, &args).unwrap(), Int(0));
+    }
     #[test]
     fn reference_pixel_stays_fixed_through_all_transforms() {
         let mut loader = ferrume_jvm::classloader::ClassLoader::with_bundled_system_lib();
