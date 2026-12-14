@@ -318,10 +318,7 @@ fn key_code(key: &Key) -> Option<i32> {
         Key::Named(NamedKey::F2) => Some(-7),
         Key::Named(NamedKey::Backspace) => Some(-8),
         Key::Named(NamedKey::Escape) => Some(-9),
-        Key::Character(text) if text.len() == 1 => {
-            let byte = text.as_bytes()[0];
-            (byte.is_ascii_digit() || byte == b'*' || byte == b'#').then_some(i32::from(byte))
-        }
+        Key::Character(text) if text.chars().count() == 1 => text.chars().next().map(|c| c as i32),
         _ => None,
     }
 }
@@ -351,5 +348,6 @@ mod tests {
         );
         assert_eq!(key_code(&Key::Named(NamedKey::ArrowUp)), Some(-1));
         assert_eq!(key_code(&Key::Character("5".into())), Some(53));
+        assert_eq!(key_code(&Key::Character("é".into())), Some(233));
     }
 }
