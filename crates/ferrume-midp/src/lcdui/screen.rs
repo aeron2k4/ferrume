@@ -1,5 +1,6 @@
 //! High-level screens keep Java references in traced heap fields, including callbacks.
 use super::*;
+mod editor;
 use display::refresh;
 use ferrume_core::InputEvent;
 use ferrume_jvm::classloader::classgen::ACC_INTERFACE;
@@ -65,6 +66,7 @@ fn check_index(vm: &mut Vm<'_>, o: &Value, i: i32) -> Result<(), InterpError> {
     Ok(())
 }
 pub(super) fn register(vm: &mut Vm<'_>) {
+    editor::register(vm);
     register_type(
         vm,
         SCREEN,
@@ -318,6 +320,14 @@ pub(super) fn input(vm: &mut Vm<'_>, o: &Value, event: InputEvent) -> Result<(),
         _ => return Ok(()),
     };
     let focus = number(vm, o, "$focus");
+    let entry = if vm.is_instance_of(o, editor::BOX) {
+        o.clone()
+    } else {
+        item(vm, o, focus)
+    };
+    if field(vm, &entry, "$constraints") != Value::Null && (key >= 32 || key == -8) {
+        return editor::edit(vm, &entry, key);
+    }
     let n = number(vm, o, "$size");
     if matches!(key, -2 | -1) && n > 0 {
         let next = (focus + if key == -1 { -1 } else { 1 }).rem_euclid(n);
@@ -363,12 +373,45 @@ pub(super) fn paint(vm: &mut Vm<'_>, o: &Value, image: &mut Image) -> Result<(),
     g.color = 0xffffff;
     g.fill_rect(image, 0, 0, w, h);
     line(&mut g, image, &text(vm, o, "$title"), 0, 0, w, true)?;
+    if vm.is_instance_of(o, editor::BOX) {
+        let cols = ((w - 4) / g.font.char_width(65)).max(1) as usize;
+        let chars: Vec<_> = editor::visible(vm, o).chars().chain(['_']).collect();
+        let rows = (h / ROW - 2).max(1) as usize;
+        for (i, chunk) in chars
+            .chunks(cols)
+            .skip(chars.len().div_ceil(cols).saturating_sub(rows))
+            .enumerate()
+        {
+            line(
+                &mut g,
+                image,
+                &chunk.iter().collect::<String>(),
+                0,
+                (i as i32 + 1) * ROW,
+                w,
+                false,
+            )?;
+        }
+    }
     for (row, i) in viewport(vm, o, h).enumerate() {
         let entry = item(vm, o, i);
+        let mut caption = text(vm, &entry, "$label");
+        if field(vm, &entry, "$constraints") != Value::Null {
+            caption.push_str(": ");
+            caption.push_str(&editor::visible(vm, &entry));
+            if i == number(vm, o, "$focus") {
+                caption.push('_')
+            }
+            let cols = ((w - 4) / g.font.char_width(65)).max(1) as usize;
+            caption = caption
+                .chars()
+                .skip(caption.chars().count().saturating_sub(cols))
+                .collect();
+        }
         line(
             &mut g,
             image,
-            &text(vm, &entry, "$label"),
+            &caption,
             0,
             (row as i32 + 1) * ROW,
             w,
