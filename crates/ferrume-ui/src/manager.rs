@@ -7,6 +7,153 @@ use std::path::{Path, PathBuf};
 
 mod config;
 pub use config::InstanceConfig;
+mod worker;
+use worker::{Action, Worker};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Stopped,
+    Running,
+    Paused,
+    Failed(String),
+}
+
+struct Instance {
+    config: InstanceConfig,
+    state: State,
+    worker: Option<Worker>,
+}
+
+impl Instance {
+    fn finish(&mut self) -> Result<(), String> {
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
+        let result = worker.join();
+        self.state = match &result {
+            Ok(()) => State::Stopped,
+            Err(error) => State::Failed(error.clone()),
+        };
+        result
+    }
+
+    fn refresh(&mut self) {
+        if self.worker.as_ref().is_some_and(Worker::finished) {
+            let _ = self.finish();
+        }
+    }
+
+    fn acknowledge(&mut self, state: State) -> Result<(), String> {
+        if self.worker.as_ref().is_some_and(Worker::acknowledged) {
+            self.state = state;
+            Ok(())
+        } else {
+            self.finish()?;
+            Err("worker exited before acknowledgement".into())
+        }
+    }
+}
+
+/// IDs start at one and remain valid until the session ends.
+#[derive(Default)]
+pub struct Manager {
+    instances: Vec<Instance>,
+}
+
+impl Manager {
+    pub fn create(&mut self, config: InstanceConfig) -> Result<usize, String> {
+        config.validate()?;
+        self.instances.push(Instance {
+            config,
+            state: State::Stopped,
+            worker: None,
+        });
+        Ok(self.instances.len())
+    }
+
+    pub fn list(&mut self) -> impl Iterator<Item = (usize, &InstanceConfig, &State)> {
+        self.instances
+            .iter_mut()
+            .enumerate()
+            .map(|(index, instance)| {
+                instance.refresh();
+                (index + 1, &instance.config, &instance.state)
+            })
+    }
+
+    fn instance(&mut self, id: usize) -> Result<&mut Instance, String> {
+        let instance = id
+            .checked_sub(1)
+            .and_then(|i| self.instances.get_mut(i))
+            .ok_or_else(|| format!("unknown instance {id}"))?;
+        instance.refresh();
+        Ok(instance)
+    }
+
+    pub fn config(&mut self, id: usize) -> Result<&InstanceConfig, String> {
+        Ok(&self.instance(id)?.config)
+    }
+
+    pub fn duplicate(&mut self, id: usize) -> Result<usize, String> {
+        let config = self.config(id)?.clone();
+        self.create(config)
+    }
+
+    pub fn start(&mut self, id: usize) -> Result<(), String> {
+        let instance = self.instance(id)?;
+        if instance.worker.is_some() {
+            return Err(format!("instance {id} already started"));
+        }
+        instance.worker = Some(Worker::spawn(id, instance.config.clone())?);
+        instance.acknowledge(State::Running)
+    }
+
+    pub fn pause(&mut self, id: usize) -> Result<(), String> {
+        self.transition(id, State::Running, Action::Pause, State::Paused)
+    }
+
+    pub fn resume(&mut self, id: usize) -> Result<(), String> {
+        self.transition(id, State::Paused, Action::Resume, State::Running)
+    }
+
+    fn transition(
+        &mut self,
+        id: usize,
+        from: State,
+        action: Action,
+        to: State,
+    ) -> Result<(), String> {
+        let instance = self.instance(id)?;
+        if instance.state != from {
+            return Err(format!("instance {id} is {:?}", instance.state));
+        }
+        if let Some(worker) = &instance.worker {
+            worker.send(action);
+        }
+        instance.acknowledge(to)
+    }
+
+    pub fn stop(&mut self, id: usize) -> Result<(), String> {
+        let instance = self.instance(id)?;
+        if let Some(worker) = &instance.worker {
+            worker.send(Action::Stop);
+        }
+        instance.finish()
+    }
+}
+
+impl Drop for Manager {
+    fn drop(&mut self) {
+        for instance in &self.instances {
+            if let Some(worker) = &instance.worker {
+                worker.send(Action::Stop);
+            }
+        }
+        for instance in &mut self.instances {
+            let _ = instance.finish();
+        }
+    }
+}
 
 /// Resolve the application identically for standalone and managed runs.
 pub fn load_application(

@@ -148,6 +148,46 @@ fn emit_hello_midlet() -> Vec<u8> {
 }
 
 #[test]
+fn manager_runs_independent_midlets_and_contains_start_failure() {
+    use ferrume_ui::manager::{InstanceConfig, Manager, State};
+    let dir = std::env::temp_dir().join(format!("ferrume_manager_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("HelloMIDlet.class"), emit_hello_midlet()).unwrap();
+    let path = dir.to_str().unwrap().to_owned();
+    let mut manager = Manager::default();
+    let first = manager
+        .create(InstanceConfig::new(path.clone(), None).unwrap())
+        .unwrap();
+    assert!(manager.pause(first).is_err());
+    manager.start(first).unwrap();
+    let second = manager.duplicate(first).unwrap();
+    manager.start(second).unwrap();
+    manager.pause(first).unwrap();
+    let bad = manager
+        .create(InstanceConfig::new(path, Some("Missing".into())).unwrap())
+        .unwrap();
+    assert!(manager.start(bad).is_err());
+    let states: Vec<_> = manager.list().map(|(_, _, s)| s.clone()).collect();
+    assert!(matches!(
+        states.as_slice(),
+        [State::Paused, State::Running, State::Failed(_)]
+    ));
+    manager.stop(second).unwrap();
+    manager.resume(first).unwrap();
+    manager.start(second).unwrap();
+    manager.pause(second).unwrap();
+    manager.stop(second).unwrap();
+    manager.stop(first).unwrap();
+    assert!(
+        manager
+            .list()
+            .take(2)
+            .all(|(_, _, state)| *state == State::Stopped)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn hello_world_midlet_runs_headless_and_prints_correct_log() {
     let dir = std::env::temp_dir().join("ferrume_cli_hello_midlet");
     std::fs::create_dir_all(&dir).unwrap();
