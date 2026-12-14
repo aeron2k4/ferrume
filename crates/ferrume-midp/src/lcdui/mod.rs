@@ -5,6 +5,7 @@ mod display;
 mod font;
 mod graphics;
 mod image;
+mod screen;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -49,6 +50,7 @@ pub fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
     vm.retain_external_root(&default_font);
     vm.set_native_state(RasterState { default_font });
     display::register(vm)?;
+    screen::register(vm);
     Ok(())
 }
 

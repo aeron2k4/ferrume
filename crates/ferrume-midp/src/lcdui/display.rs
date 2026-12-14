@@ -96,7 +96,9 @@ impl DisplayHandle {
                 break;
             };
             let current = self.0.borrow().current.clone();
-            if current != Value::Null {
+            if vm.is_instance_of(&current, screen::SCREEN) {
+                screen::input(vm, &current, event)?;
+            } else if current != Value::Null {
                 let (name, args) = match event {
                     InputEvent::KeyPressed(key) => ("keyPressed", vec![Value::Int(key)]),
                     InputEvent::KeyRepeated(key) => ("keyRepeated", vec![Value::Int(key)]),
@@ -146,11 +148,13 @@ impl DisplayHandle {
                 self.0.borrow_mut().current = next.clone();
                 vm.release_external_root(&previous);
                 self.0.borrow_mut().dirty = Some(self.full_rect());
-                if previous != Value::Null {
+                if vm.is_instance_of(&previous, CANVAS) {
                     callback(vm, &previous, "hideNotify", "()V", vec![])?;
                 }
                 self.notify_size(vm, &next)?;
-                callback(vm, &next, "showNotify", "()V", vec![])?;
+                if vm.is_instance_of(&next, CANVAS) {
+                    callback(vm, &next, "showNotify", "()V", vec![])?;
+                }
             } else {
                 vm.release_external_root(&next);
             }
@@ -195,6 +199,12 @@ impl DisplayHandle {
             return Ok(());
         }
         let (width, height) = self.size();
+        if vm.is_instance_of(&canvas, screen::SCREEN) {
+            screen::paint(vm, &canvas, &mut target.borrow_mut())?;
+            let mut state = self.0.borrow_mut();
+            state.revision = state.revision.wrapping_add(1);
+            return Ok(());
+        }
         let graphics = new_graphics(
             vm,
             Graphics::with_clip(width, height, dirty),
@@ -310,6 +320,24 @@ pub(super) fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
             ("isShown", "()Z", is_shown, ACC_PUBLIC),
             ("getTitle", "()Ljava/lang/String;", title, ACC_PUBLIC),
             ("setTitle", "(Ljava/lang/String;)V", set_title, ACC_PUBLIC),
+            (
+                "addCommand",
+                "(Ljavax/microedition/lcdui/Command;)V",
+                screen::add_command,
+                ACC_PUBLIC,
+            ),
+            (
+                "removeCommand",
+                "(Ljavax/microedition/lcdui/Command;)V",
+                screen::remove_command,
+                ACC_PUBLIC,
+            ),
+            (
+                "setCommandListener",
+                "(Ljavax/microedition/lcdui/CommandListener;)V",
+                screen::listener,
+                ACC_PUBLIC,
+            ),
             ("sizeChanged", "(II)V", noop, ACC_PROTECTED),
         ],
     );
@@ -415,7 +443,11 @@ fn callback(
     args: Vec<Value>,
 ) -> NativeResult {
     vm.invoke_virtual(
-        CANVAS,
+        if name == "sizeChanged" {
+            DISPLAYABLE
+        } else {
+            CANVAS
+        },
         name,
         descriptor,
         canvas.clone(),
@@ -474,12 +506,12 @@ fn get_display(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 fn get_current(vm: &mut Vm<'_>, _: &[Value]) -> NativeResult {
     Ok(state(vm)?.0.borrow().current.clone())
 }
-fn set_current(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+pub(super) fn set_current(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     // A null argument is only a background request; this host keeps foreground.
     if args[1] == Value::Null {
         return Ok(Value::Null);
     }
-    if !vm.is_instance_of(&args[1], CANVAS) {
+    if !vm.is_instance_of(&args[1], CANVAS) && !vm.is_instance_of(&args[1], screen::SCREEN) {
         return Err(illegal(vm));
     }
     let handle = state(vm)?;
@@ -511,6 +543,15 @@ fn title(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 }
 fn set_title(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     set_field(vm, &args[0], "$title", args[1].clone());
+    refresh(vm, &args[0])
+}
+pub(super) fn refresh(vm: &Vm<'_>, object: &Value) -> NativeResult {
+    let handle = state(vm)?;
+    let owner = field(vm, object, "$owner");
+    handle.request_repaint(
+        if owner == Value::Null { object } else { &owner },
+        handle.full_rect(),
+    );
     Ok(Value::Null)
 }
 fn repaint_all(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
