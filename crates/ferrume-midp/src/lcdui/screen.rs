@@ -18,34 +18,29 @@ const ACTION: &str = "(Ljavax/microedition/lcdui/Command;Ljavax/microedition/lcd
 const PUBLIC: u16 = ACC_PUBLIC | ACC_SUPER;
 const ROW: i32 = 26;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[test]
+fn form_owns_items_until_removed_and_repaints_focus() {
     use ferrume_jvm::classloader::ClassLoader;
-    #[test]
-    fn form_owns_items_until_removed_and_repaints_focus() {
-        let mut loader = ClassLoader::with_bundled_system_lib();
-        let mut vm = Vm::new(&mut loader);
-        let display = DisplayHandle::install(&mut vm, 120, 160).unwrap();
-        let form = vm.new_object(FORM).unwrap();
-        let title = Value::Reference(vm.heap_mut().alloc_string("Menu".into()).unwrap());
-        for _ in 0..2 {
-            append_string(&mut vm, &[form.clone(), title.clone()]).unwrap();
-        }
-        let first = item(&vm, &form, 0);
-        assert!(append(&mut vm, &[form.clone(), first.clone()]).is_err());
-        display::set_current(&mut vm, &[Value::Null, form.clone()]).unwrap();
-        let mut events = ferrume_core::EventQueue::new(4);
-        display.pump(&mut vm, &mut events).unwrap();
-        assert_eq!(display.framebuffer().pixel(0, ROW), Some(0xff336699));
-        events.push(InputEvent::KeyPressed(-2)).unwrap();
-        display.pump(&mut vm, &mut events).unwrap();
-        assert_eq!(display.framebuffer().pixel(0, ROW * 2), Some(0xff336699));
-        delete(&mut vm, &[form.clone(), Value::Int(0)]).unwrap();
-        assert_eq!(append(&mut vm, &[form, first]).unwrap(), Value::Int(1));
+    let mut loader = ClassLoader::with_bundled_system_lib();
+    let mut vm = Vm::new(&mut loader);
+    let display = DisplayHandle::install(&mut vm, 120, 160).unwrap();
+    let form = vm.new_object(FORM).unwrap();
+    let title = Value::Reference(vm.heap_mut().alloc_string("Menu".into()).unwrap());
+    for _ in 0..2 {
+        append_string(&mut vm, &[form.clone(), title.clone()]).unwrap();
     }
+    let first = item(&vm, &form, 0);
+    assert!(append(&mut vm, &[form.clone(), first.clone()]).is_err());
+    display::set_current(&mut vm, &[Value::Null, form.clone()]).unwrap();
+    let mut events = ferrume_core::EventQueue::new(4);
+    display.pump(&mut vm, &mut events).unwrap();
+    assert_eq!(display.framebuffer().pixel(0, ROW), Some(0xff336699));
+    events.push(InputEvent::KeyPressed(-2)).unwrap();
+    display.pump(&mut vm, &mut events).unwrap();
+    assert_eq!(display.framebuffer().pixel(0, ROW * 2), Some(0xff336699));
+    delete(&mut vm, &[form.clone(), Value::Int(0)]).unwrap();
+    assert_eq!(append(&mut vm, &[form, first]).unwrap(), Value::Int(1));
 }
-
 fn number(vm: &Vm<'_>, object: &Value, key: &str) -> i32 {
     field(vm, object, key).as_int().unwrap_or(0)
 }
