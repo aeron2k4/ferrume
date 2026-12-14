@@ -74,6 +74,89 @@ fn run(bytes: &[u8], permissions: Option<NetworkPermissions>) -> Value {
 }
 
 #[test]
+fn socket_requires_its_own_grant_and_supports_half_close() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("socket://{}", listener.local_addr().unwrap());
+    let mut loader = ClassLoader::with_bundled_system_lib();
+    let mut vm = Vm::new(&mut loader);
+    ferrume_jvm::interpreter::native::register_minimal_natives(&mut vm);
+    gcf::register(&mut vm);
+    let open = |vm: &mut Vm<'_>| {
+        let name = Value::Reference(vm.heap_mut().alloc_string(url.clone()).unwrap());
+        vm.invoke_static(
+            "javax/microedition/io/Connector",
+            "open",
+            "(Ljava/lang/String;)Ljavax/microedition/io/Connection;",
+            vec![name],
+        )
+    };
+    vm.set_native_state(NetworkPermissions {
+        http: true,
+        socket: false,
+    });
+    let Err(ferrume_jvm::interpreter::InterpError::Java(Value::Reference(id))) = open(&mut vm)
+    else {
+        panic!("expected Java denial")
+    };
+    assert!(
+        matches!(vm.heap().get(id),Some(HeapEntry::Object(o)) if o.class_name == "java/lang/SecurityException")
+    );
+    vm.set_native_state(NetworkPermissions {
+        http: false,
+        socket: true,
+    });
+    let socket = open(&mut vm).unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut call = |class, obj: &Value, method, desc, args| {
+        vm.invoke_virtual(
+            class,
+            method,
+            desc,
+            obj.clone(),
+            args,
+            InvokeKindKind::Virtual,
+        )
+        .unwrap()
+    };
+    let class = "javax/microedition/io/SocketConnection";
+    let out = call(
+        class,
+        &socket,
+        "openOutputStream",
+        "()Ljava/io/OutputStream;",
+        vec![],
+    );
+    let input = call(
+        class,
+        &socket,
+        "openInputStream",
+        "()Ljava/io/InputStream;",
+        vec![],
+    );
+    call(class, &socket, "close", "()V", vec![]);
+    call(
+        "java/io/OutputStream",
+        &out,
+        "write",
+        "(I)V",
+        vec![Value::Int(255)],
+    );
+    call("java/io/OutputStream", &out, "close", "()V", vec![]);
+    let mut bytes = Vec::new();
+    peer.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, [255]);
+    peer.write_all(b"A").unwrap();
+    drop(peer);
+    for expected in [65, -1] {
+        assert_eq!(
+            call("java/io/InputStream", &input, "read", "()I", vec![]),
+            Value::Int(expected)
+        );
+    }
+}
+
+#[test]
 fn output_stream_sends_post_once_on_close() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/upload", listener.local_addr().unwrap());

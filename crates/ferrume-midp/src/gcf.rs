@@ -1,6 +1,7 @@
 //! Generic Connection Framework. The host grants network access per VM before launch.
 use std::cell::RefCell;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -25,6 +26,8 @@ const STREAM: &str = "javax/microedition/io/StreamConnection";
 const CONTENT: &str = "javax/microedition/io/ContentConnection";
 const HTTP: &str = "javax/microedition/io/HttpConnection";
 const HTTP_IMPL: &str = "ferrume/io/Http";
+const SOCKET: &str = "javax/microedition/io/SocketConnection";
+const SOCKET_IMPL: &str = "ferrume/io/Socket";
 const IN: &str = "ferrume/io/Input";
 const OUT: &str = "ferrume/io/Output";
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,6 +35,12 @@ type NativeResult = Result<Value, InterpError>;
 type Method = (&'static str, &'static str, NativeFn);
 
 const COMMON: &[Method] = &[("close", "()V", close)];
+const SOCKET_METHODS: &[Method] = &[
+    ("getPort", "()I", peer_port),
+    ("getLocalPort", "()I", local_port),
+    ("getAddress", "()Ljava/lang/String;", peer_address),
+    ("getLocalAddress", "()Ljava/lang/String;", local_address),
+];
 const READ: &[Method] = &[
     ("openInputStream", "()Ljava/io/InputStream;", input),
     (
@@ -144,6 +153,7 @@ pub fn register(vm: &mut Vm<'_>) {
         (CONNECTION, &[][..], COMMON),
         (INPUT, &[CONNECTION][..], READ),
         (OUTPUT, &[CONNECTION][..], WRITE),
+        (SOCKET, &[STREAM][..], SOCKET_METHODS),
         (STREAM, &[INPUT, OUTPUT][..], &[]),
         (CONTENT, &[STREAM][..], METADATA),
         (HTTP, &[CONTENT][..], HTTP_METHODS),
@@ -207,6 +217,15 @@ pub fn register(vm: &mut Vm<'_>) {
             ),
         ],
         &[("READ", 1), ("WRITE", 2), ("READ_WRITE", 3)],
+    );
+    declare(
+        vm,
+        SOCKET_IMPL,
+        OBJECT,
+        &[SOCKET],
+        CLASS,
+        &[COMMON, READ, WRITE, SOCKET_METHODS].concat(),
+        &[],
     );
     declare(
         vm,
@@ -274,11 +293,25 @@ impl Http {
     }
 }
 
+enum Transport {
+    Http(Box<Http>),
+    Socket(TcpStream),
+}
+
 struct Connection {
-    http: Http,
+    transport: Transport,
     mode: i32,
     input_opened: bool,
     output_opened: bool,
+}
+
+impl Connection {
+    fn http(&mut self, vm: &mut Vm<'_>) -> Result<&mut Http, InterpError> {
+        match &mut self.transport {
+            Transport::Http(http) => Ok(http),
+            _ => Err(io_error(vm)),
+        }
+    }
 }
 
 // Each Java handle owns one share. Closing the connection leaves its streams usable.
@@ -334,24 +367,45 @@ fn connect(vm: &mut Vm<'_>, name: &Value, mode: i32) -> Result<Shared, InterpErr
         .native_state::<NetworkPermissions>()
         .copied()
         .unwrap_or_default();
-    match uri.scheme_str() {
-        Some("http") if permissions.http => (),
-        Some("http") => return Err(exception(vm, "java/lang/SecurityException")),
-        Some(_) => return Err(io_error(vm)),
-        None => return Err(illegal(vm)),
-    }
     if uri.host().is_none_or(str::is_empty) {
         return Err(illegal(vm));
     }
-    Ok(Rc::new(RefCell::new(Connection {
-        http: Http {
+    let transport = match uri.scheme_str() {
+        Some("http") if permissions.http => Transport::Http(Box::new(Http {
             uri,
             method: Verb::GET,
             headers: HeaderMap::new(),
             body: Vec::new(),
             sent: false,
             response: None,
-        },
+        })),
+        Some("socket") if permissions.socket => {
+            let authority = uri.authority().ok_or_else(|| illegal(vm))?;
+            if uri.port_u16().is_none_or(|p| p == 0)
+                || uri.path() != "/"
+                || uri.query().is_some()
+                || authority.as_str().contains('@')
+            {
+                return Err(illegal(vm));
+            }
+            let stream = authority
+                .as_str()
+                .to_socket_addrs()
+                .map_err(|_| io_error(vm))?
+                .find_map(|addr| TcpStream::connect_timeout(&addr, TIMEOUT).ok())
+                .ok_or_else(|| io_error(vm))?;
+            stream
+                .set_read_timeout(Some(TIMEOUT))
+                .and_then(|_| stream.set_write_timeout(Some(TIMEOUT)))
+                .map_err(|_| io_error(vm))?;
+            Transport::Socket(stream)
+        }
+        Some("socket" | "http") => return Err(exception(vm, "java/lang/SecurityException")),
+        Some(_) => return Err(io_error(vm)),
+        None => return Err(illegal(vm)),
+    };
+    Ok(Rc::new(RefCell::new(Connection {
+        transport,
         mode,
         input_opened: false,
         output_opened: false,
@@ -360,7 +414,11 @@ fn connect(vm: &mut Vm<'_>, name: &Value, mode: i32) -> Result<Shared, InterpErr
 fn open(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let mode = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(3);
     let shared = connect(vm, &args[0], mode)?;
-    attach(vm, HTTP_IMPL, shared)
+    let class = match shared.borrow().transport {
+        Transport::Socket(_) => SOCKET_IMPL,
+        Transport::Http(_) => HTTP_IMPL,
+    };
+    attach(vm, class, shared)
 }
 fn open_input(vm: &mut Vm<'_>, shared: Shared) -> NativeResult {
     {
@@ -368,7 +426,9 @@ fn open_input(vm: &mut Vm<'_>, shared: Shared) -> NativeResult {
         if c.mode & 1 == 0 || c.input_opened {
             return Err(io_error(vm));
         }
-        c.http.response(vm)?;
+        if let Transport::Http(http) = &mut c.transport {
+            http.response(vm)?;
+        }
         c.input_opened = true;
     }
     attach(vm, IN, shared)
@@ -417,11 +477,16 @@ fn direct_data_input(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 fn open_output(vm: &mut Vm<'_>, shared: Shared) -> NativeResult {
     {
         let mut c = shared.borrow_mut();
-        if c.mode & 2 == 0 || c.output_opened || c.http.sent {
+        if c.mode & 2 == 0 || c.output_opened {
             return Err(io_error(vm));
         }
+        if let Transport::Http(http) = &mut c.transport {
+            if http.sent {
+                return Err(io_error(vm));
+            }
+            http.method = Verb::POST;
+        }
         c.output_opened = true;
-        c.http.method = Verb::POST;
     }
     attach(vm, OUT, shared)
 }
@@ -455,30 +520,42 @@ fn write(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let shared = connection(vm, args)?;
     let mut c = shared.borrow_mut();
     let byte = args[1].as_int().map_err(|_| illegal(vm))? as u8;
-    if c.http.sent || c.http.body.len() >= vm.heap_capacity() {
-        return Err(io_error(vm));
+    match &mut c.transport {
+        Transport::Socket(socket) => socket.write_all(&[byte]).map_err(|_| io_error(vm))?,
+        Transport::Http(http) => {
+            if http.sent || http.body.len() >= vm.heap_capacity() {
+                return Err(io_error(vm));
+            }
+            http.body.push(byte);
+        }
     }
-    c.http.body.push(byte);
     Ok(Value::Null)
 }
 fn flush(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    connection(vm, args)?.borrow_mut().http.response(vm)?;
+    if let Transport::Http(http) = &mut connection(vm, args)?.borrow_mut().transport {
+        http.response(vm)?;
+    }
     Ok(Value::Null)
 }
 fn close_output(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let Some(shared) = handle(vm, args).and_then(Handle::take) else {
         return Ok(Value::Null);
     };
-    shared.borrow_mut().http.response(vm)?;
+    match &mut shared.borrow_mut().transport {
+        Transport::Http(http) => {
+            http.response(vm)?;
+        }
+        Transport::Socket(socket) => socket.shutdown(Shutdown::Write).map_err(|_| io_error(vm))?,
+    }
     Ok(Value::Null)
 }
 fn set_method(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let shared = connection(vm, args)?;
     let mut c = shared.borrow_mut();
-    if c.http.sent || c.output_opened {
+    if c.http(vm)?.sent || c.output_opened {
         return Err(io_error(vm));
     }
-    c.http.method = match read_string(vm, &args[1])?.as_str() {
+    c.http(vm)?.method = match read_string(vm, &args[1])?.as_str() {
         "GET" => Verb::GET,
         "HEAD" => Verb::HEAD,
         "POST" => Verb::POST,
@@ -488,7 +565,9 @@ fn set_method(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 }
 fn get_method(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let shared = connection(vm, args)?;
-    string(vm, Some(shared.borrow().http.method.as_str()))
+    let mut c = shared.borrow_mut();
+    let method = c.http(vm)?.method.as_str();
+    string(vm, Some(method))
 }
 fn set_property(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let shared = connection(vm, args)?;
@@ -499,7 +578,7 @@ fn set_property(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let value: HeaderValue = read_string(vm, &args[2])?
         .parse()
         .map_err(|_| illegal(vm))?;
-    if c.http.sent
+    if c.http(vm)?.sent
         || matches!(
             key.as_str(),
             "content-length" | "transfer-encoding" | "host"
@@ -507,33 +586,25 @@ fn set_property(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     {
         return Err(io_error(vm));
     }
-    c.http.headers.insert(key, value);
+    c.http(vm)?.headers.insert(key, value);
     Ok(Value::Null)
 }
 fn get_property(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let shared = connection(vm, args)?;
     let key = read_string(vm, &args[1])?;
-    string(
-        vm,
-        shared
-            .borrow()
-            .http
-            .headers
-            .get(key)
-            .and_then(|v| v.to_str().ok()),
-    )
+    let mut c = shared.borrow_mut();
+    let value = c.http(vm)?.headers.get(key).and_then(|v| v.to_str().ok());
+    string(vm, value)
 }
 fn read(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let shared = connection(vm, args)?;
     let mut c = shared.borrow_mut();
     let mut byte = [0];
-    let count = c
-        .http
-        .response(vm)?
-        .body_mut()
-        .as_reader()
-        .read(&mut byte)
-        .map_err(|_| io_error(vm))?;
+    let count = match &mut c.transport {
+        Transport::Http(http) => http.response(vm)?.body_mut().as_reader().read(&mut byte),
+        Transport::Socket(socket) => socket.read(&mut byte),
+    }
+    .map_err(|_| io_error(vm))?;
     Ok(Value::Int(if count == 0 { -1 } else { byte[0].into() }))
 }
 fn status(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -541,7 +612,7 @@ fn status(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     Ok(Value::Int(
         shared
             .borrow_mut()
-            .http
+            .http(vm)?
             .response(vm)?
             .status()
             .as_u16()
@@ -550,18 +621,19 @@ fn status(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 }
 fn message(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let shared = connection(vm, args)?;
-    let status = shared.borrow_mut().http.response(vm)?.status();
+    let status = shared.borrow_mut().http(vm)?.response(vm)?.status();
     string(vm, status.canonical_reason())
 }
 fn url(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let shared = connection(vm, args)?;
-    string(vm, Some(&shared.borrow().http.uri.to_string()))
+    let url = shared.borrow_mut().http(vm)?.uri.to_string();
+    string(vm, Some(&url))
 }
 fn response_header(vm: &mut Vm<'_>, args: &[Value], key: &str) -> NativeResult {
     let shared = connection(vm, args)?;
     let mut c = shared.borrow_mut();
     let value = c
-        .http
+        .http(vm)?
         .response(vm)?
         .headers()
         .get(key)
@@ -581,11 +653,43 @@ fn length(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let shared = connection(vm, args)?;
     let length = shared
         .borrow_mut()
-        .http
+        .http(vm)?
         .response(vm)?
         .headers()
         .get("content-length")
         .and_then(|h| h.to_str().ok()?.parse().ok())
         .unwrap_or(-1);
     Ok(Value::Long(length))
+}
+
+fn address(
+    vm: &mut Vm<'_>,
+    args: &[Value],
+    local: bool,
+) -> Result<std::net::SocketAddr, InterpError> {
+    let shared = connection(vm, args)?;
+    let c = shared.borrow();
+    let Transport::Socket(socket) = &c.transport else {
+        return Err(io_error(vm));
+    };
+    if local {
+        socket.local_addr()
+    } else {
+        socket.peer_addr()
+    }
+    .map_err(|_| io_error(vm))
+}
+fn peer_port(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    Ok(Value::Int(address(vm, args, false)?.port().into()))
+}
+fn local_port(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    Ok(Value::Int(address(vm, args, true)?.port().into()))
+}
+fn peer_address(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let ip = address(vm, args, false)?.ip().to_string();
+    string(vm, Some(&ip))
+}
+fn local_address(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let ip = address(vm, args, true)?.ip().to_string();
+    string(vm, Some(&ip))
 }
