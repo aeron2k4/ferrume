@@ -1,4 +1,5 @@
 use super::*;
+mod tiles;
 use ferrume_jvm::interpreter::InvokeKindKind;
 
 const LAYER: &str = "javax/microedition/lcdui/game/Layer";
@@ -7,6 +8,7 @@ const PAINT: &str = "(Ljavax/microedition/lcdui/Graphics;)V";
 const P: u16 = ACC_PUBLIC;
 
 pub(super) fn register(vm: &mut Vm<'_>) {
+    tiles::register(vm);
     register_type(
         vm,
         LAYER,
@@ -221,6 +223,44 @@ fn paint(vm: &mut Vm<'_>, a: &[Value]) -> NativeResult {
     });
     g.borrow_mut().state = saved;
     result.map(|_| Value::Null)
+}
+
+#[derive(Clone)]
+struct Sheet {
+    image: ImageData,
+    w: i32,
+    h: i32,
+    cols: i32,
+    count: i32,
+}
+impl Sheet {
+    fn new(vm: &mut Vm<'_>, obj: &Value, w: i32, h: i32) -> Result<Self, InterpError> {
+        let image = payload::<ImageData>(vm, obj)?;
+        let (width, height) = {
+            let img = image.borrow();
+            (img.width(), img.height())
+        };
+        if w <= 0 || h <= 0 || width % w != 0 || height % h != 0 {
+            return Err(illegal(vm));
+        }
+        let cols = width / w;
+        Ok(Self {
+            image,
+            w,
+            h,
+            cols,
+            count: cols * (height / h),
+        })
+    }
+    fn frame(&self, index: i32, transform: i32) -> Result<Image, GfxError> {
+        self.image.borrow().region(
+            index % self.cols * self.w,
+            index / self.cols * self.h,
+            self.w,
+            self.h,
+            transform,
+        )
+    }
 }
 
 #[cfg(test)]
