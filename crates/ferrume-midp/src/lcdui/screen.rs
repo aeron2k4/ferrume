@@ -1,5 +1,6 @@
 //! High-level screens keep Java references in traced heap fields, including callbacks.
 use super::*;
+mod controls;
 mod editor;
 use display::refresh;
 use ferrume_core::InputEvent;
@@ -67,6 +68,7 @@ fn check_index(vm: &mut Vm<'_>, o: &Value, i: i32) -> Result<(), InterpError> {
 }
 pub(super) fn register(vm: &mut Vm<'_>) {
     editor::register(vm);
+    controls::register(vm);
     register_type(
         vm,
         SCREEN,
@@ -328,6 +330,9 @@ pub(super) fn input(vm: &mut Vm<'_>, o: &Value, event: InputEvent) -> Result<(),
     if field(vm, &entry, "$constraints") != Value::Null && (key >= 32 || key == -8) {
         return editor::edit(vm, &entry, key);
     }
+    if matches!(key, -3 | -4) {
+        controls::adjust(vm, &entry, key == -4)?;
+    }
     let n = number(vm, o, "$size");
     if matches!(key, -2 | -1) && n > 0 {
         let next = (focus + if key == -1 { -1 } else { 1 }).rem_euclid(n);
@@ -396,6 +401,7 @@ pub(super) fn paint(vm: &mut Vm<'_>, o: &Value, image: &mut Image) -> Result<(),
     for (row, i) in viewport(vm, o, h).enumerate() {
         let entry = item(vm, o, i);
         let mut caption = text(vm, &entry, "$label");
+        controls::describe(vm, &entry, &mut caption);
         if field(vm, &entry, "$constraints") != Value::Null {
             caption.push_str(": ");
             caption.push_str(&editor::visible(vm, &entry));
@@ -417,6 +423,7 @@ pub(super) fn paint(vm: &mut Vm<'_>, o: &Value, image: &mut Image) -> Result<(),
             w,
             i == number(vm, o, "$focus"),
         )?;
+        controls::bar(vm, &entry, &mut g, image, (row as i32 + 2) * ROW - 5);
     }
     for (i, c) in commands(vm, o).iter().take(2).enumerate() {
         line(
