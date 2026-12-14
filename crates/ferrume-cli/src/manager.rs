@@ -2,7 +2,8 @@ use ferrume_ui::manager::{InstanceConfig, Manager};
 use std::io::{self, IsTerminal, Write};
 
 const HELP: &str = "Manager reads one command per line. Quote paths with spaces.
-  create PATH [CLASS]   create a stopped instance and print its ID
+  create PATH [CLASS] [--width N] [--height N] [--heap-slots N] [--no-audio]
+         [--resizable] [--allow-http] [--allow-socket]   create a stopped instance and print its ID
   list                  show IDs, states and applications
   start ID | pause ID | resume ID | stop ID
   logs ID               show recent console output for one instance
@@ -71,8 +72,9 @@ fn execute(manager: &mut Manager, line: &str) -> Result<bool, String> {
                 println!("{id} {state:?} {}", config.command()?);
             }
         }
-        ["create", path] | ["create", path, _] => {
-            let config = InstanceConfig::new((*path).into(), words.get(2).cloned())?;
+        ["create", path, ..] => {
+            let (config, _) =
+                crate::launch::parse(path, &words[2..], crate::launch::Mode::Managed)?;
             println!("created {}", manager.create(config)?);
         }
         ["clone", value] => println!("created {}", manager.duplicate(id(value)?)?),
