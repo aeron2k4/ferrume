@@ -159,7 +159,7 @@ fn manager_cli_round_trips_and_replays_a_launch() {
         .take()
         .unwrap()
         .write_all(
-            b"create 'hello world.class' HelloMIDlet
+            b"create 'hello world.class' HelloMIDlet --allow-http --width 176 --height 220 --heap-slots 8192 --no-audio
 start 1
 clone 1
 start 2
@@ -192,6 +192,7 @@ quit\n",
     assert!(stdout.contains("[1] cpu=0.00% heap="));
     assert!(stdout.contains("[2] cpu="));
     assert_eq!(stdout.matches(" slots gc=").count(), 2);
+    assert_eq!(stdout.matches("/8192 slots").count(), 2);
     assert_eq!(stdout.matches(" fps=0.00 frames=0").count(), 2);
     assert!(stdout.contains("[2] Hello World\n[1] Hello World\n[1] Hello World\n"));
     let command = stdout
@@ -199,6 +200,8 @@ quit\n",
         .find(|s| s.starts_with("ferrume-cli run "))
         .unwrap();
     let args = shlex::split(command).unwrap();
+    assert!(args.iter().any(|arg| arg == "--allow-http"));
+    assert!(!args.iter().any(|arg| arg == "--allow-socket"));
     let replay = Command::new(exe)
         .args(&args[1..])
         .current_dir(&dir)
@@ -221,7 +224,8 @@ fn four_live_workers_keep_separate_metrics_and_logs_when_one_stops() {
     for id in 1..=4 {
         let path = dir.join(format!("guest-{id}.class"));
         std::fs::write(&path, emit_midlet(&format!("guest-{id}"), id)).unwrap();
-        let config = InstanceConfig::new(path.to_str().unwrap().into(), None).unwrap();
+        let mut config = InstanceConfig::new(path.to_str().unwrap().into(), None).unwrap();
+        config.heap_slots = id * 4096;
         assert_eq!(manager.create(config).unwrap(), id);
         manager.start(id).unwrap();
     }
@@ -231,6 +235,7 @@ fn four_live_workers_keep_separate_metrics_and_logs_when_one_stops() {
         assert!((0.0..=100.0).contains(&sample.cpu_percent));
         assert!(sample.stats.heap_live > 0);
         assert!(sample.stats.heap_live <= sample.stats.heap_capacity);
+        assert_eq!(sample.stats.heap_capacity, id * 4096);
         assert_eq!(sample.stats.gc_count, id);
         assert_eq!(sample.stats.frames, 0);
         assert_eq!(sample.fps, 0.0);

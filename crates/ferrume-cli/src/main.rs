@@ -9,6 +9,7 @@
 //!
 //! File hỏng/cắt ngắn/magic sai → in lỗi có kiểu ra stderr, thoát khác 0; không panic.
 
+mod launch;
 mod manager;
 
 use std::io::Write;
@@ -47,43 +48,8 @@ fn run() -> Result<(), String> {
         // issue #6: chạy MIDlet Hello World headless, không mở cửa sổ.
         "run" => {
             let path = args.get(2).ok_or_else(|| usage(prog))?;
-            let mut class = None;
-            let mut window = false;
-            let mut resizable = false;
-            let mut frame_limit = None;
-            let mut options = args[3..].iter();
-            while let Some(option) = options.next() {
-                match option.as_str() {
-                    "--window" => window = true,
-                    "--resizable" => resizable = true,
-                    "--frames" => {
-                        let count = options
-                            .next()
-                            .ok_or("--frames requires a positive integer")?;
-                        frame_limit = Some(
-                            count
-                                .parse::<u64>()
-                                .ok()
-                                .filter(|&value| value > 0)
-                                .ok_or("--frames requires a positive integer")?,
-                        );
-                    }
-                    value if !value.starts_with('-') && class.is_none() => class = Some(value),
-                    value => return Err(format!("unknown run option '{value}'\n{}", usage(prog))),
-                }
-            }
-            if resizable && !window {
-                return Err("--resizable requires --window".into());
-            }
-            if frame_limit.is_some() && !window {
-                return Err("--frames requires --window".into());
-            }
-            let options = window.then(|| ferrume_ui::WindowOptions {
-                frame_limit,
-                resizable,
-                ..Default::default()
-            });
-            run_command(path, class, options)
+            let (config, window) = launch::parse(path, &args[3..], launch::Mode::Standalone)?;
+            run_command(config, window)
         }
         "-h" | "--help" | "help" => {
             print!("{}", usage(prog));
@@ -95,7 +61,7 @@ fn run() -> Result<(), String> {
 
 fn usage(prog: &str) -> String {
     format!(
-        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window [--resizable] [--frames N]]   chạy MIDlet (mặc định headless)\n  {prog} manager [--help]   quản lý nhiều MIDlet qua stdin\n  {prog} help"
+        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window [--resizable] [--frames N]]   chạy MIDlet (mặc định headless)\n    [--width N] [--height N] [--heap-slots N] [--no-audio] [--allow-http] [--allow-socket]\n  {prog} manager [--help]   quản lý nhiều MIDlet qua stdin\n  {prog} help"
     )
 }
 
@@ -114,22 +80,21 @@ fn format_class_error(path: &str, e: &ClassFileError) -> String {
 /// `ferrume-cli run <JAR|JAD|DIR|CLASS> [midlet-class]`: run one MIDlet headless.
 /// Add `--window` for the winit/wgpu display and `--frames N` for a finite run.
 fn run_command(
-    path: &str,
-    class_arg: Option<&str>,
+    config: ferrume_ui::manager::InstanceConfig,
     window: Option<ferrume_ui::WindowOptions>,
 ) -> Result<(), String> {
     use ferrume_jvm::interpreter::Vm;
     use ferrume_midp::MidletManager;
 
-    let (mut loader, descriptor) = ferrume_ui::manager::load_application(path, class_arg)?;
+    let (mut loader, descriptor) =
+        ferrume_ui::manager::load_application(&config.path, config.class.as_deref())?;
     let mixer = ferrume_audio::AudioMixer::new();
     let mut vm = Vm::new(&mut loader);
     vm.set_audio_mixer(mixer.handle());
     ferrume_midp::register_audio_natives(&mut vm);
+    let display = config.install(&mut vm)?;
     let mut manager = MidletManager::new(descriptor);
     manager.start(&mut vm).map_err(|e| e.to_string())?;
-    let display = ferrume_midp::lcdui::DisplayHandle::from_vm(&vm)
-        .ok_or("MIDlet display was not installed")?;
     if let Some(mut options) = window {
         options.title = manager
             .descriptor()
