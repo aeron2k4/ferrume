@@ -65,6 +65,8 @@ create target/canvas-sample/CanvasDemo.jar
 start 1
 clone 1
 start 2
+metrics 2
+logs 2
 pause 1
 list
 resume 1
@@ -78,6 +80,13 @@ quit
 `clone` sao chép cấu hình vào một máy mới đang dừng. `export` lưu cấu hình JSON
 có phiên bản. `command` in lệnh chạy độc lập dùng được trong shell POSIX. Mỗi máy
 có VM, heap và luồng hệ điều hành riêng. `quit` hoặc EOF dừng tất cả máy.
+
+`metrics ID` hiển thị CPU, heap, GC, FPS và số khung hình của từng máy.
+`logs ID` đọc các dòng console gần nhất, kể cả sau khi máy dừng.
+Thêm `--rms-dir DIR` vào `create` để giữ dữ liệu qua các lần khởi động.
+`clone` tạo thư mục trống `DIR/clone-N` cho bản sao. `import` dùng lại đường
+dẫn đã xuất, nên cần dừng máy đang giữ khoá trước khi chạy cấu hình đó.
+
 ## GameCanvas và lưu game bằng RMS
 
 ```sh
