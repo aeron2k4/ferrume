@@ -51,6 +51,7 @@ pub fn run(vm: &mut Vm<'_>, display: DisplayHandle, options: WindowOptions) -> R
         keys: BTreeSet::new(),
         frames: 0,
         next_frame: Instant::now(),
+        last_tick: Instant::now(),
         error: None,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
@@ -115,6 +116,7 @@ struct WindowApp<'vm, 'loader> {
     keys: BTreeSet<i32>,
     frames: u64,
     next_frame: Instant,
+    last_tick: Instant,
     error: Option<String>,
 }
 
@@ -156,6 +158,9 @@ impl WindowApp<'_, '_> {
     }
 
     fn draw(&mut self) -> Result<(), String> {
+        let elapsed = self.last_tick.elapsed().as_millis() as u64;
+        self.last_tick += Duration::from_millis(elapsed);
+        self.vm.advance_virtual_time(elapsed);
         self.display
             .pump(self.vm, &mut self.events)
             .map_err(|e| e.to_string())?;

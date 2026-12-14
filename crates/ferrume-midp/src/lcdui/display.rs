@@ -91,6 +91,11 @@ impl DisplayHandle {
 
     fn pump_inner(&self, vm: &mut Vm<'_>, events: &mut EventQueue) -> Result<(), InterpError> {
         self.transition(vm)?;
+        let current = self.0.borrow().current.clone();
+        if screen::alert::expired(vm, &current) {
+            screen::alert::dismiss(vm, &current, 0)?;
+            self.transition(vm)?;
+        }
         for _ in 0..events.len() {
             let Some(event) = events.pop() else {
                 break;
@@ -143,7 +148,13 @@ impl DisplayHandle {
         let requested = self.0.borrow_mut().requested.take();
         if let Some(next) = requested {
             let previous = self.0.borrow().current.clone();
+            if vm.is_instance_of(&next, screen::alert::ALERT) {
+                screen::alert::start(vm, &next);
+            }
             if next != previous {
+                if vm.is_instance_of(&previous, screen::alert::ALERT) {
+                    set_field(vm, &previous, "$return", Value::Null);
+                }
                 // The pending root becomes the current root before callbacks.
                 self.0.borrow_mut().current = next.clone();
                 vm.release_external_root(&previous);
@@ -287,6 +298,12 @@ pub(super) fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
             (
                 "setCurrent",
                 "(Ljavax/microedition/lcdui/Displayable;)V",
+                set_current,
+                ACC_PUBLIC,
+            ),
+            (
+                "setCurrent",
+                "(Ljavax/microedition/lcdui/Alert;Ljavax/microedition/lcdui/Displayable;)V",
                 set_current,
                 ACC_PUBLIC,
             ),
@@ -507,6 +524,10 @@ fn get_current(vm: &mut Vm<'_>, _: &[Value]) -> NativeResult {
     Ok(state(vm)?.0.borrow().current.clone())
 }
 pub(super) fn set_current(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    if args.len() == 3 {
+        reference(&args[1])?;
+        reference(&args[2])?;
+    }
     // A null argument is only a background request; this host keeps foreground.
     if args[1] == Value::Null {
         return Ok(Value::Null);
@@ -515,6 +536,16 @@ pub(super) fn set_current(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
         return Err(illegal(vm));
     }
     let handle = state(vm)?;
+    if vm.is_instance_of(&args[1], screen::alert::ALERT) {
+        let next = args
+            .get(2)
+            .cloned()
+            .unwrap_or_else(|| handle.0.borrow().current.clone());
+        if vm.is_instance_of(&next, screen::alert::ALERT) {
+            return Err(illegal(vm));
+        }
+        set_field(vm, &args[1], "$return", next);
+    }
     vm.retain_external_root(&args[1]);
     if let Some(old) = handle.0.borrow_mut().requested.replace(args[1].clone()) {
         vm.release_external_root(&old);

@@ -1,5 +1,6 @@
 //! High-level screens keep Java references in traced heap fields, including callbacks.
 use super::*;
+pub(super) mod alert;
 mod choice;
 mod controls;
 mod editor;
@@ -166,7 +167,8 @@ pub(super) fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
             ("deleteAll", "()V", delete, ACC_PUBLIC),
         ],
     );
-    choice::register(vm)
+    choice::register(vm)?;
+    alert::register(vm)
 }
 fn command_constant(
     vm: &mut Vm<'_>,
@@ -315,6 +317,20 @@ fn viewport(vm: &Vm<'_>, o: &Value, height: i32) -> std::ops::Range<i32> {
 }
 pub(super) fn input(vm: &mut Vm<'_>, o: &Value, event: InputEvent) -> Result<(), InterpError> {
     let (w, h) = DisplayHandle::from_vm(vm).unwrap().size();
+    if vm.is_instance_of(o, alert::ALERT) {
+        match event {
+            InputEvent::KeyPressed(-5 | -6 | -7 | -9) => alert::dismiss(
+                vm,
+                o,
+                usize::from(matches!(event, InputEvent::KeyPressed(-7 | -9))),
+            )?,
+            InputEvent::PointerPressed { x, y } => {
+                alert::dismiss(vm, o, usize::from(y >= h - ROW && x >= w / 2))?
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
     let key = match event {
         InputEvent::KeyPressed(k) | InputEvent::KeyRepeated(k) => k,
         InputEvent::PointerPressed { x, y } if y >= h - ROW => {
@@ -396,6 +412,9 @@ pub(super) fn paint(vm: &mut Vm<'_>, o: &Value, image: &mut Image) -> Result<(),
     g.color = 0xffffff;
     g.fill_rect(image, 0, 0, w, h);
     line(&mut g, image, &text(vm, o, "$title"), 0, 0, w, true)?;
+    if vm.is_instance_of(o, alert::ALERT) {
+        alert::paint(vm, o, &mut g, image)?;
+    }
     if vm.is_instance_of(o, editor::BOX) {
         let cols = ((w - 4) / g.font.char_width(65)).max(1) as usize;
         let chars: Vec<_> = editor::visible(vm, o).chars().chain(['_']).collect();
