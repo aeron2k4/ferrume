@@ -13,6 +13,15 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 pub fn build(directory: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    build_demo(directory, "canvas", "CanvasDemo", "Canvas")
+}
+
+pub fn build_demo(
+    directory: &Path,
+    folder: &str,
+    class: &str,
+    title: &str,
+) -> Result<PathBuf, Box<dyn Error>> {
     let sdk = directory.join("sdk");
     let classes = directory.join("classes");
     fs::create_dir_all(&classes)?;
@@ -28,6 +37,20 @@ pub fn build(directory: &Path) -> Result<PathBuf, Box<dyn Error>> {
         "javax/microedition/lcdui/Graphics",
         "javax/microedition/lcdui/Image",
         "javax/microedition/lcdui/Font",
+        "javax/microedition/lcdui/Screen",
+        "javax/microedition/lcdui/Item",
+        "javax/microedition/lcdui/Form",
+        "javax/microedition/lcdui/List",
+        "javax/microedition/lcdui/Choice",
+        "javax/microedition/lcdui/ChoiceGroup",
+        "javax/microedition/lcdui/Gauge",
+        "javax/microedition/lcdui/DateField",
+        "javax/microedition/lcdui/TextBox",
+        "javax/microedition/lcdui/TextField",
+        "javax/microedition/lcdui/Alert",
+        "javax/microedition/lcdui/AlertType",
+        "javax/microedition/lcdui/Command",
+        "javax/microedition/lcdui/CommandListener",
     ] {
         let path = sdk.join(format!("{name}.class"));
         fs::create_dir_all(path.parent().ok_or("class path has no parent")?)?;
@@ -38,7 +61,8 @@ pub fn build(directory: &Path) -> Result<PathBuf, Box<dyn Error>> {
                 .ok_or("missing generated API")?,
         )?;
     }
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/canvas/CanvasDemo.java");
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../samples/{folder}/{class}.java"));
     let output = Command::new("javac")
         .args(["--release", "8", "-Xlint:-options", "-classpath"])
         .arg(&sdk)
@@ -49,20 +73,24 @@ pub fn build(directory: &Path) -> Result<PathBuf, Box<dyn Error>> {
     if !output.status.success() {
         return Err(format!("javac failed: {}", String::from_utf8_lossy(&output.stderr)).into());
     }
-    let jar_path = directory.join("CanvasDemo.jar");
+    let jar_path = directory.join(format!("{class}.jar"));
     let mut jar = ZipWriter::new(fs::File::create(&jar_path)?);
     let options = SimpleFileOptions::default();
     jar.start_file("META-INF/MANIFEST.MF", options)?;
-    jar.write_all(b"Manifest-Version: 1.0\r\nMIDlet-Name: FerruME Canvas\r\nMIDlet-Version: 1.0.0\r\nMIDlet-Vendor: FerruME\r\nMIDlet-1: Canvas Demo, , sample.CanvasDemo\r\nMicroEdition-Configuration: CLDC-1.1\r\nMicroEdition-Profile: MIDP-2.0\r\n\r\n")?;
-    for name in [
-        "sample/CanvasDemo.class",
-        "sample/CanvasDemo$DemoCanvas.class",
-    ] {
+    write!(
+        jar,
+        "Manifest-Version: 1.0\r\nMIDlet-Name: FerruME {title}\r\nMIDlet-Version: 1.0.0\r\nMIDlet-Vendor: FerruME\r\nMIDlet-1: {title} Demo, , sample.{class}\r\nMicroEdition-Configuration: CLDC-1.1\r\nMicroEdition-Profile: MIDP-2.0\r\n\r\n"
+    )?;
+    let main = format!("sample/{class}.class");
+    jar.start_file(&main, options)?;
+    jar.write_all(&fs::read(classes.join(main))?)?;
+    if class == "CanvasDemo" {
+        let name = "sample/CanvasDemo$DemoCanvas.class";
         jar.start_file(name, options)?;
         jar.write_all(&fs::read(classes.join(name))?)?;
+        jar.start_file("badge.png", options)?;
+        jar.write_all(&badge_png()?)?;
     }
-    jar.start_file("badge.png", options)?;
-    jar.write_all(&badge_png()?)?;
     jar.finish()?;
     Ok(jar_path)
 }
