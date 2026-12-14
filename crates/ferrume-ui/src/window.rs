@@ -33,6 +33,7 @@ impl Default for WindowOptions {
 
 /// Present a MIDlet framebuffer using winit + wgpu on the calling event thread.
 /// Arrow keys, Enter/Space, keypad digits, * and # map to MIDP key codes.
+/// F12 saves the original Canvas pixels to a new PNG in the working directory.
 pub fn run(vm: &mut Vm<'_>, display: DisplayHandle, options: WindowOptions) -> Result<(), String> {
     if options.frame_limit == Some(0) {
         return Err("frame limit must be positive".into());
@@ -245,7 +246,14 @@ impl ApplicationHandler for WindowApp<'_, '_> {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(code) = key_code(&event.logical_key) {
+                if event.logical_key == Key::Named(NamedKey::F12) {
+                    if event.state == ElementState::Pressed && !event.repeat {
+                        match crate::screenshot::save(&self.display.framebuffer(), ".".as_ref()) {
+                            Ok(path) => eprintln!("Screenshot saved to {}", path.display()),
+                            Err(error) => eprintln!("Screenshot failed: {error}"),
+                        }
+                    }
+                } else if let Some(code) = key_code(&event.logical_key) {
                     let input = match event.state {
                         ElementState::Pressed if self.keys.insert(code) => {
                             InputEvent::KeyPressed(code)

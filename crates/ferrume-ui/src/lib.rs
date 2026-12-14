@@ -9,6 +9,7 @@
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 mod gpu;
+mod screenshot;
 mod window;
 
 pub(crate) use window::Viewport;

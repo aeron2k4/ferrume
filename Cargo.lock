@@ -589,6 +589,7 @@ dependencies = [
  "ferrume-gfx",
  "ferrume-jvm",
  "ferrume-midp",
+ "png",
  "pollster",
  "wgpu",
  "winit",
