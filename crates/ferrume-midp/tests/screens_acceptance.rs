@@ -79,6 +79,11 @@ fn java_commands_drive_form_list_editor_and_alert() {
         );
     };
     pump(&mut vm, &[], "form");
+    let mut tap = EventQueue::new(2);
+    tap.push(InputEvent::PointerPressed { x: 15, y: 32 })
+        .unwrap();
+    display.pump(&mut vm, &mut tap).unwrap();
+    assert!(display.accepts_text(&vm));
     let initial = display.framebuffer();
     assert_eq!(initial.pixel(90, 99), Some(0xff00aa66));
     assert_eq!(initial.pixel(100, 99), Some(0xffaaaaaa));

@@ -62,6 +62,11 @@ impl DisplayHandle {
         self.0.borrow().revision
     }
 
+    /// The host can deliver printable characters while a text editor has focus.
+    pub fn accepts_text(&self, vm: &Vm<'_>) -> bool {
+        screen::accepts_text(vm, &self.0.borrow().current)
+    }
+
     /// Resize the logical display. Notify the current Canvas on the next pump.
     pub fn resize(&self, vm: &mut Vm<'_>, width: i32, height: i32) -> Result<(), InterpError> {
         self.check_vm(vm)?;

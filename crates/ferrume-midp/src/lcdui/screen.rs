@@ -310,6 +310,11 @@ fn viewport(vm: &Vm<'_>, o: &Value, height: i32) -> std::ops::Range<i32> {
     let first = (number(vm, o, "$focus") + 1 - rows).max(0);
     first..(first + rows).min(number(vm, o, "$size"))
 }
+pub(super) fn accepts_text(vm: &Vm<'_>, o: &Value) -> bool {
+    vm.is_instance_of(o, editor::BOX)
+        || (vm.is_instance_of(o, FORM)
+            && field(vm, &item(vm, o, number(vm, o, "$focus")), "$constraints") != Value::Null)
+}
 pub(super) fn input(vm: &mut Vm<'_>, o: &Value, event: InputEvent) -> Result<(), InterpError> {
     let (w, h) = DisplayHandle::from_vm(vm).unwrap().size();
     if vm.is_instance_of(o, alert::ALERT) {
@@ -327,6 +332,7 @@ pub(super) fn input(vm: &mut Vm<'_>, o: &Value, event: InputEvent) -> Result<(),
         return Ok(());
     }
     let key = match event {
+        InputEvent::KeyRepeated(-7..=-5 | -9) => return Ok(()),
         InputEvent::KeyPressed(k) | InputEvent::KeyRepeated(k) => k,
         InputEvent::PointerPressed { x, y } if y >= h - ROW => {
             if x < w / 2 {
@@ -335,13 +341,21 @@ pub(super) fn input(vm: &mut Vm<'_>, o: &Value, event: InputEvent) -> Result<(),
                 -7
             }
         }
-        InputEvent::PointerPressed { y, .. } if y >= ROW => {
+        InputEvent::PointerPressed { x, y } if y >= ROW => {
             let visible = viewport(vm, o, h);
             let i = visible.start + y / ROW - 1;
             if !visible.contains(&i) {
                 return Ok(());
             }
             set_field(vm, o, "$focus", Value::Int(i));
+            if vm.is_instance_of(o, FORM) {
+                let entry = item(vm, o, i);
+                if number(vm, &entry, "$choice") == 0 {
+                    controls::adjust(vm, &entry, x >= w / 2)?;
+                    refresh(vm, o)?;
+                    return Ok(());
+                }
+            }
             -5
         }
         _ => return Ok(()),
