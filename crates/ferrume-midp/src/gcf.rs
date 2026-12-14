@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ferrume_jvm::classloader::classgen::*;
 use ferrume_jvm::interpreter::{InterpError, InvokeKindKind, NativeFn, Value, Vm};
-use ureq::http::{Response, Uri};
+use ureq::http::{HeaderMap, HeaderName, HeaderValue, Method as Verb, Request, Response, Uri};
 
 use crate::media::read_string;
 
@@ -26,6 +26,7 @@ const CONTENT: &str = "javax/microedition/io/ContentConnection";
 const HTTP: &str = "javax/microedition/io/HttpConnection";
 const HTTP_IMPL: &str = "ferrume/io/Http";
 const IN: &str = "ferrume/io/Input";
+const OUT: &str = "ferrume/io/Output";
 const TIMEOUT: Duration = Duration::from_secs(10);
 type NativeResult = Result<Value, InterpError>;
 type Method = (&'static str, &'static str, NativeFn);
@@ -39,12 +40,32 @@ const READ: &[Method] = &[
         data_input,
     ),
 ];
+const WRITE: &[Method] = &[
+    ("openOutputStream", "()Ljava/io/OutputStream;", output),
+    (
+        "openDataOutputStream",
+        "()Ljava/io/DataOutputStream;",
+        data_output,
+    ),
+];
 const METADATA: &[Method] = &[
     ("getLength", "()J", length),
     ("getType", "()Ljava/lang/String;", content_type),
     ("getEncoding", "()Ljava/lang/String;", encoding),
 ];
 const HTTP_METHODS: &[Method] = &[
+    ("setRequestMethod", "(Ljava/lang/String;)V", set_method),
+    ("getRequestMethod", "()Ljava/lang/String;", get_method),
+    (
+        "setRequestProperty",
+        "(Ljava/lang/String;Ljava/lang/String;)V",
+        set_property,
+    ),
+    (
+        "getRequestProperty",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        get_property,
+    ),
     ("getResponseCode", "()I", status),
     ("getResponseMessage", "()Ljava/lang/String;", message),
     (
@@ -87,7 +108,7 @@ fn declare(
             }
         })
         .collect::<Vec<_>>();
-    let fields = constants
+    let mut fields = constants
         .iter()
         .map(|&(name, value)| ClassField {
             name: name.into(),
@@ -96,6 +117,14 @@ fn declare(
             constant_value: Some(ConstantValue::Int(value)),
         })
         .collect::<Vec<_>>();
+    if name == HTTP {
+        fields.extend(["GET", "HEAD", "POST"].map(|method| ClassField {
+            name: method.into(),
+            descriptor: "Ljava/lang/String;".into(),
+            access_flags: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            constant_value: Some(ConstantValue::String(method.into())),
+        }));
+    }
     let bytes = emit_class_with_methods_and_interfaces(
         name,
         Some(parent),
@@ -114,7 +143,7 @@ pub fn register(vm: &mut Vm<'_>) {
     for (name, parents, methods) in [
         (CONNECTION, &[][..], COMMON),
         (INPUT, &[CONNECTION][..], READ),
-        (OUTPUT, &[CONNECTION][..], &[]),
+        (OUTPUT, &[CONNECTION][..], WRITE),
         (STREAM, &[INPUT, OUTPUT][..], &[]),
         (CONTENT, &[STREAM][..], METADATA),
         (HTTP, &[CONTENT][..], HTTP_METHODS),
@@ -166,6 +195,16 @@ pub fn register(vm: &mut Vm<'_>) {
                 "(Ljava/lang/String;)Ljava/io/DataInputStream;",
                 direct_data_input,
             ),
+            (
+                "openOutputStream",
+                "(Ljava/lang/String;)Ljava/io/OutputStream;",
+                direct_output,
+            ),
+            (
+                "openDataOutputStream",
+                "(Ljava/lang/String;)Ljava/io/DataOutputStream;",
+                direct_data_output,
+            ),
         ],
         &[("READ", 1), ("WRITE", 2), ("READ_WRITE", 3)],
     );
@@ -175,7 +214,20 @@ pub fn register(vm: &mut Vm<'_>) {
         OBJECT,
         &[HTTP],
         CLASS,
-        &[COMMON, READ, METADATA, HTTP_METHODS].concat(),
+        &[COMMON, READ, WRITE, METADATA, HTTP_METHODS].concat(),
+        &[],
+    );
+    declare(
+        vm,
+        OUT,
+        "java/io/OutputStream",
+        &[],
+        CLASS,
+        &[
+            ("write", "(I)V", write),
+            ("flush", "()V", flush),
+            ("close", "()V", close_output),
+        ],
         &[],
     );
     declare(
@@ -191,12 +243,20 @@ pub fn register(vm: &mut Vm<'_>) {
 
 struct Http {
     uri: Uri,
+    method: Verb,
+    headers: HeaderMap,
+    body: Vec<u8>,
+    sent: bool,
     response: Option<Response<ureq::Body>>,
 }
 
 impl Http {
     fn response(&mut self, vm: &mut Vm<'_>) -> Result<&mut Response<ureq::Body>, InterpError> {
         if self.response.is_none() {
+            if self.sent {
+                return Err(io_error(vm));
+            }
+            self.sent = true;
             let agent = ureq::Agent::config_builder()
                 .proxy(None)
                 .timeout_global(Some(TIMEOUT))
@@ -204,12 +264,11 @@ impl Http {
                 .http_status_as_error(false)
                 .build()
                 .new_agent();
-            self.response = Some(
-                agent
-                    .get(self.uri.clone())
-                    .call()
-                    .map_err(|_| io_error(vm))?,
-            );
+            let mut request = Request::new(std::mem::take(&mut self.body));
+            *request.uri_mut() = self.uri.clone();
+            *request.method_mut() = self.method.clone();
+            *request.headers_mut() = self.headers.clone();
+            self.response = Some(agent.run(request).map_err(|_| io_error(vm))?);
         }
         self.response.as_mut().ok_or_else(|| io_error(vm))
     }
@@ -219,6 +278,7 @@ struct Connection {
     http: Http,
     mode: i32,
     input_opened: bool,
+    output_opened: bool,
 }
 
 // Each Java handle owns one share. Closing the connection leaves its streams usable.
@@ -286,10 +346,15 @@ fn connect(vm: &mut Vm<'_>, name: &Value, mode: i32) -> Result<Shared, InterpErr
     Ok(Rc::new(RefCell::new(Connection {
         http: Http {
             uri,
+            method: Verb::GET,
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+            sent: false,
             response: None,
         },
         mode,
         input_opened: false,
+        output_opened: false,
     })))
 }
 fn open(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
@@ -347,6 +412,115 @@ fn direct_data_input(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
         "java/io/DataInputStream",
         "(Ljava/io/InputStream;)V",
         stream,
+    )
+}
+fn open_output(vm: &mut Vm<'_>, shared: Shared) -> NativeResult {
+    {
+        let mut c = shared.borrow_mut();
+        if c.mode & 2 == 0 || c.output_opened || c.http.sent {
+            return Err(io_error(vm));
+        }
+        c.output_opened = true;
+        c.http.method = Verb::POST;
+    }
+    attach(vm, OUT, shared)
+}
+fn output(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let shared = connection(vm, args)?;
+    open_output(vm, shared)
+}
+fn direct_output(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let shared = connect(vm, &args[0], 2)?;
+    open_output(vm, shared)
+}
+fn data_output(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let stream = output(vm, args)?;
+    wrap(
+        vm,
+        "java/io/DataOutputStream",
+        "(Ljava/io/OutputStream;)V",
+        stream,
+    )
+}
+fn direct_data_output(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let stream = direct_output(vm, args)?;
+    wrap(
+        vm,
+        "java/io/DataOutputStream",
+        "(Ljava/io/OutputStream;)V",
+        stream,
+    )
+}
+fn write(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let shared = connection(vm, args)?;
+    let mut c = shared.borrow_mut();
+    let byte = args[1].as_int().map_err(|_| illegal(vm))? as u8;
+    if c.http.sent || c.http.body.len() >= vm.heap_capacity() {
+        return Err(io_error(vm));
+    }
+    c.http.body.push(byte);
+    Ok(Value::Null)
+}
+fn flush(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    connection(vm, args)?.borrow_mut().http.response(vm)?;
+    Ok(Value::Null)
+}
+fn close_output(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let Some(shared) = handle(vm, args).and_then(Handle::take) else {
+        return Ok(Value::Null);
+    };
+    shared.borrow_mut().http.response(vm)?;
+    Ok(Value::Null)
+}
+fn set_method(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let shared = connection(vm, args)?;
+    let mut c = shared.borrow_mut();
+    if c.http.sent || c.output_opened {
+        return Err(io_error(vm));
+    }
+    c.http.method = match read_string(vm, &args[1])?.as_str() {
+        "GET" => Verb::GET,
+        "HEAD" => Verb::HEAD,
+        "POST" => Verb::POST,
+        _ => return Err(io_error(vm)),
+    };
+    Ok(Value::Null)
+}
+fn get_method(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let shared = connection(vm, args)?;
+    string(vm, Some(shared.borrow().http.method.as_str()))
+}
+fn set_property(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let shared = connection(vm, args)?;
+    let mut c = shared.borrow_mut();
+    let key: HeaderName = read_string(vm, &args[1])?
+        .parse()
+        .map_err(|_| illegal(vm))?;
+    let value: HeaderValue = read_string(vm, &args[2])?
+        .parse()
+        .map_err(|_| illegal(vm))?;
+    if c.http.sent
+        || matches!(
+            key.as_str(),
+            "content-length" | "transfer-encoding" | "host"
+        )
+    {
+        return Err(io_error(vm));
+    }
+    c.http.headers.insert(key, value);
+    Ok(Value::Null)
+}
+fn get_property(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let shared = connection(vm, args)?;
+    let key = read_string(vm, &args[1])?;
+    string(
+        vm,
+        shared
+            .borrow()
+            .http
+            .headers
+            .get(key)
+            .and_then(|v| v.to_str().ok()),
     )
 }
 fn read(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {

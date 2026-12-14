@@ -1,12 +1,12 @@
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use ferrume_jvm::classloader::ClassLoader;
-use ferrume_jvm::interpreter::{HeapEntry, Value, Vm};
+use ferrume_jvm::interpreter::{HeapEntry, InvokeKindKind, Value, Vm};
 use ferrume_midp::gcf::{self, NetworkPermissions};
 use ferrume_midp::{MidletDescriptor, MidletManager};
 
@@ -71,6 +71,68 @@ fn run(bytes: &[u8], permissions: Option<NetworkPermissions>) -> Value {
     let result = object.fields["result"].clone();
     manager.destroy(&mut vm, true).unwrap();
     result
+}
+
+#[test]
+fn output_stream_sends_post_once_on_close() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/upload", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut lines = reader.by_ref().lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "POST /upload HTTP/1.1");
+        while !lines.next().unwrap().unwrap().is_empty() {}
+        let mut body = [0; 2];
+        reader.read_exact(&mut body).unwrap();
+        assert_eq!(&body, b"hi");
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .unwrap();
+    });
+    let mut loader = ClassLoader::with_bundled_system_lib();
+    let mut vm = Vm::new(&mut loader);
+    ferrume_jvm::interpreter::native::register_minimal_natives(&mut vm);
+    gcf::register(&mut vm);
+    vm.set_native_state(NetworkPermissions {
+        http: true,
+        socket: false,
+    });
+    let name = Value::Reference(vm.heap_mut().alloc_string(url).unwrap());
+    let out = vm
+        .invoke_static(
+            "javax/microedition/io/Connector",
+            "openOutputStream",
+            "(Ljava/lang/String;)Ljava/io/OutputStream;",
+            vec![name],
+        )
+        .unwrap();
+    for byte in b"hi" {
+        vm.invoke_virtual(
+            "java/io/OutputStream",
+            "write",
+            "(I)V",
+            out.clone(),
+            vec![Value::Int((*byte).into())],
+            InvokeKindKind::Virtual,
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        vm.invoke_virtual(
+            "java/io/OutputStream",
+            "close",
+            "()V",
+            out.clone(),
+            vec![],
+            InvokeKindKind::Virtual,
+        )
+        .unwrap();
+    }
+    server.join().unwrap();
 }
 
 #[test]
