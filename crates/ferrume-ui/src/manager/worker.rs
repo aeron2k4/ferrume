@@ -55,6 +55,8 @@ fn run(config: InstanceConfig, requests: Receiver<Action>, ack: Sender<()>) -> R
     let (mut loader, descriptor) = load_application(&config.path, config.class.as_deref())?;
     let mixer = ferrume_audio::AudioMixer::new();
     let mut vm = Vm::new(&mut loader);
+    // Keep lifecycle acknowledgements, display pumping and worker joins bounded.
+    vm.set_execution_timeout(Duration::from_secs(1));
     vm.set_audio_mixer(mixer.handle());
     ferrume_midp::register_audio_natives(&mut vm);
     let mut midlet = MidletManager::new(descriptor);
