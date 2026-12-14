@@ -5,6 +5,9 @@ use ferrume_jvm::classloader::{AppJar, ClassLoader, SystemClassLib};
 use ferrume_midp::MidletDescriptor;
 use std::path::{Path, PathBuf};
 
+mod config;
+pub use config::InstanceConfig;
+
 /// Resolve the application identically for standalone and managed runs.
 pub fn load_application(
     path: &str,
