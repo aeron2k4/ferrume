@@ -5,6 +5,7 @@ use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
 use crate::Viewport;
+use crate::device::{self, Layout};
 
 pub(crate) struct Presenter {
     surface: wgpu::Surface<'static>,
@@ -12,6 +13,7 @@ pub(crate) struct Presenter {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     blitter: Blitter,
+    keypad: Option<Blitter>,
 }
 
 impl Presenter {
@@ -50,6 +52,7 @@ impl Presenter {
             queue,
             config,
             blitter,
+            keypad: None,
         })
     }
 
@@ -62,7 +65,7 @@ impl Presenter {
         self.surface.configure(&self.device, &self.config);
     }
 
-    pub(crate) fn present(&mut self, image: &Image, viewport: Viewport) -> Result<bool, String> {
+    pub(crate) fn present(&mut self, image: &Image, layout: Layout) -> Result<bool, String> {
         let frame = match self.surface.get_current_texture() {
             Ok(frame) => frame,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
@@ -84,7 +87,22 @@ impl Presenter {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.blitter.draw(&mut encoder, &view, viewport);
+        let background = device::background(self.config.format.is_srgb());
+        self.blitter.draw(
+            &mut encoder,
+            &view,
+            layout.canvas,
+            wgpu::LoadOp::Clear(background),
+        );
+        if let Some(pad) = layout.pad.filter(|pad| pad.height > 0.) {
+            let keypad = self.keypad.get_or_insert_with(|| {
+                let pixels = device::keypad();
+                let blitter = Blitter::new(&self.device, self.config.format, &pixels);
+                blitter.upload(&self.queue, &pixels);
+                blitter
+            });
+            keypad.draw(&mut encoder, &view, pad, wgpu::LoadOp::Load);
+        }
         self.queue.submit([encoder.finish()]);
         frame.present();
         Ok(true)
@@ -206,6 +224,7 @@ impl Blitter {
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         viewport: Viewport,
+        load: wgpu::LoadOp<wgpu::Color>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("LCDUI present"),
@@ -214,7 +233,7 @@ impl Blitter {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -281,6 +300,7 @@ mod tests {
                 &mut encoder,
                 &output.create_view(&wgpu::TextureViewDescriptor::default()),
                 Viewport::new(2, 2, 2, 2),
+                wgpu::LoadOp::Clear(device::background(true)),
             );
             encoder.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {

@@ -8,6 +8,7 @@
 /// Tên crate, API tối thiểu cho khung.
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
+mod device;
 mod gpu;
 mod screenshot;
 mod window;

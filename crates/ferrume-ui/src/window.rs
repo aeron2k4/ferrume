@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,15 +9,18 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+use crate::device::{Layout, PAD};
 use crate::gpu::Presenter;
 
 /// Desktop presentation options. Logical Canvas dimensions belong to LCDUI.
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
     pub title: String,
+    /// Use the full client area for the Canvas and hide the device keypad.
+    pub resizable: bool,
     /// Optional finite run for automated window/GPU smoke checks.
     pub frame_limit: Option<u64>,
 }
@@ -26,6 +29,7 @@ impl Default for WindowOptions {
     fn default() -> Self {
         Self {
             title: "FerruME".into(),
+            resizable: false,
             frame_limit: None,
         }
     }
@@ -49,7 +53,7 @@ pub fn run(vm: &mut Vm<'_>, display: DisplayHandle, options: WindowOptions) -> R
         pointer: PhysicalPosition::new(0.0, 0.0),
         pointer_down: false,
         touch_id: None,
-        keys: BTreeSet::new(),
+        keys: Keys::default(),
         frames: 0,
         next_frame: Instant::now(),
         error: None,
@@ -85,7 +89,7 @@ impl Viewport {
         }
     }
 
-    fn pointer(
+    pub(crate) fn pointer(
         self,
         point: PhysicalPosition<f64>,
         size: (i32, i32),
@@ -103,6 +107,29 @@ impl Viewport {
     }
 }
 
+#[derive(Default)]
+struct Keys {
+    // None identifies the single mouse/touch capture. Keep the original logical
+    // code until release even if keyboard modifiers change in the meantime.
+    held: BTreeMap<Option<PhysicalKey>, i32>,
+}
+
+impl Keys {
+    fn press(&mut self, source: Option<PhysicalKey>, code: i32) -> Option<InputEvent> {
+        if let Some(&held) = self.held.get(&source) {
+            return source.map(|_| InputEvent::KeyRepeated(held));
+        }
+        let first = !self.held.values().any(|&k| k == code);
+        self.held.insert(source, code);
+        first.then_some(InputEvent::KeyPressed(code))
+    }
+
+    fn release(&mut self, source: Option<PhysicalKey>) -> Option<InputEvent> {
+        let code = self.held.remove(&source)?;
+        (!self.held.values().any(|&k| k == code)).then_some(InputEvent::KeyReleased(code))
+    }
+}
+
 struct WindowApp<'vm, 'loader> {
     vm: &'vm mut Vm<'loader>,
     display: DisplayHandle,
@@ -113,17 +140,16 @@ struct WindowApp<'vm, 'loader> {
     pointer: PhysicalPosition<f64>,
     pointer_down: bool,
     touch_id: Option<u64>,
-    keys: BTreeSet<i32>,
+    keys: Keys,
     frames: u64,
     next_frame: Instant,
     error: Option<String>,
 }
 
 impl WindowApp<'_, '_> {
-    fn viewport(&self) -> Viewport {
+    fn layout(&self) -> Layout {
         let size = self.window.as_ref().expect("window created").inner_size();
-        let canvas = self.display.size();
-        Viewport::new(size.width, size.height, canvas.0, canvas.1)
+        Layout::new(size, self.display.size(), self.options.resizable)
     }
 
     fn enqueue(&mut self, event: InputEvent) {
@@ -131,11 +157,24 @@ impl WindowApp<'_, '_> {
     }
 
     fn pointer_button(&mut self, pressed: bool) {
+        if self.keys.held.contains_key(&None) {
+            if !pressed && let Some(event) = self.keys.release(None) {
+                self.enqueue(event);
+            }
+            return;
+        }
         if pressed == self.pointer_down {
             return;
         }
-        if let Some((x, y)) = self
-            .viewport()
+        let layout = self.layout();
+        if pressed && let Some(code) = layout.key(self.pointer) {
+            if let Some(event) = self.keys.press(None, code) {
+                self.enqueue(event);
+            }
+            return;
+        }
+        if let Some((x, y)) = layout
+            .canvas
             .pointer(self.pointer, self.display.size(), !pressed)
         {
             self.pointer_down = pressed;
@@ -150,7 +189,10 @@ impl WindowApp<'_, '_> {
     fn pointer_move(&mut self, position: PhysicalPosition<f64>) {
         self.pointer = position;
         if self.pointer_down
-            && let Some((x, y)) = self.viewport().pointer(position, self.display.size(), true)
+            && let Some((x, y)) = self
+                .layout()
+                .canvas
+                .pointer(position, self.display.size(), true)
         {
             self.enqueue(InputEvent::PointerDragged { x, y });
         }
@@ -164,12 +206,12 @@ impl WindowApp<'_, '_> {
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
-        let viewport = self.viewport();
+        let layout = self.layout();
         if self
             .presenter
             .as_mut()
             .expect("presenter created")
-            .present(&self.display.framebuffer(), viewport)?
+            .present(&self.display.framebuffer(), layout)?
         {
             self.frames += 1;
         }
@@ -188,12 +230,15 @@ impl ApplicationHandler for WindowApp<'_, '_> {
             return;
         }
         let (width, height) = self.display.size();
+        let size = if self.options.resizable {
+            LogicalSize::new(width * 2, height * 2)
+        } else {
+            LogicalSize::new(width.max(PAD.0), height + PAD.1)
+        };
         let attributes = Window::default_attributes()
             .with_title(&self.options.title)
-            .with_inner_size(LogicalSize::new(
-                f64::from(width) * 2.0,
-                f64::from(height) * 2.0,
-            ));
+            .with_resizable(self.options.resizable)
+            .with_inner_size(size);
         match event_loop.create_window(attributes) {
             Ok(window) => {
                 let window = Arc::new(window);
@@ -253,18 +298,16 @@ impl ApplicationHandler for WindowApp<'_, '_> {
                             Err(error) => eprintln!("Screenshot failed: {error}"),
                         }
                     }
-                } else if let Some(code) = key_code(&event.logical_key) {
+                } else {
+                    let source = Some(event.physical_key);
                     let input = match event.state {
-                        ElementState::Pressed if self.keys.insert(code) => {
-                            InputEvent::KeyPressed(code)
-                        }
-                        ElementState::Pressed => InputEvent::KeyRepeated(code),
-                        ElementState::Released => {
-                            self.keys.remove(&code);
-                            InputEvent::KeyReleased(code)
-                        }
+                        ElementState::Pressed => key_code(&event.logical_key)
+                            .and_then(|code| self.keys.press(source, code)),
+                        ElementState::Released => self.keys.release(source),
                     };
-                    self.enqueue(input);
+                    if let Some(input) = input {
+                        self.enqueue(input);
+                    }
                 }
             }
             WindowEvent::CursorMoved { position, .. } if self.touch_id.is_none() => {
@@ -289,8 +332,10 @@ impl ApplicationHandler for WindowApp<'_, '_> {
                 }
             }
             WindowEvent::Focused(false) => {
-                for key in std::mem::take(&mut self.keys) {
-                    self.enqueue(InputEvent::KeyReleased(key));
+                while let Some(&source) = self.keys.held.keys().next() {
+                    if let Some(event) = self.keys.release(source) {
+                        self.enqueue(event);
+                    }
                 }
                 self.pointer_button(false);
                 self.touch_id = None;
@@ -337,6 +382,19 @@ fn key_code(key: &Key) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_and_physical_fire_share_one_press_until_last_release() {
+        let mut keys = Keys::default();
+        let enter = Some(PhysicalKey::Code(winit::keyboard::KeyCode::Enter));
+        let code = key_code(&Key::Named(NamedKey::Enter)).unwrap();
+        assert_eq!(keys.press(None, -5), Some(InputEvent::KeyPressed(-5)));
+        assert_eq!(keys.press(enter, code), None);
+        assert_eq!(keys.press(enter, code), Some(InputEvent::KeyRepeated(-5)));
+        assert_eq!(keys.release(None), None);
+        assert_eq!(keys.release(enter), Some(InputEvent::KeyReleased(-5)));
+        assert_eq!(keys.release(enter), None);
+    }
 
     #[test]
     fn letterbox_coordinates_match_presented_canvas_and_release_clamps() {
