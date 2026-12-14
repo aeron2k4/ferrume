@@ -91,6 +91,8 @@ pub enum InterpError {
     Java(Value),
     /// `System.exit(int)`; không Java exception và không catch được.
     Exit(i32),
+    /// Host execution limit reached. Java handlers cannot catch this error.
+    ExecutionTimeout,
     /// Hết heap (trần arena) — issue #8. Interpreter đổi sang
     /// `java/lang/OutOfMemoryError` qua exception table; không sập tiến trình.
     OutOfMemory,
@@ -170,6 +172,7 @@ impl fmt::Display for InterpError {
             InterpError::NullReference { pc } => write!(f, "null reference at pc {pc}"),
             InterpError::Java(value) => write!(f, "java exception: {value}"),
             InterpError::Exit(status) => write!(f, "system exit {status}"),
+            InterpError::ExecutionTimeout => write!(f, "Java execution timed out"),
             InterpError::OutOfMemory => write!(f, "out of memory"),
             InterpError::Arithmetic { message } => write!(f, "arithmetic error: {message}"),
             InterpError::ArrayIndexOutOfBounds { index, length } => {
