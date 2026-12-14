@@ -250,6 +250,37 @@ fn select(vm: &mut Vm<'_>, display: &Value, canvas: &Value) {
 }
 
 #[test]
+fn runtime_stats_track_gc_and_only_completed_paints() {
+    use ferrume_midp::runtime_stats;
+
+    let mut loader = ClassLoader::with_bundled_system_lib();
+    let mut vm = Vm::new(&mut loader);
+    vm.set_heap_capacity(4096);
+    let initial = runtime_stats(&vm);
+    assert_eq!(initial.heap_capacity, 4096);
+    assert_eq!(initial.frames, 0);
+    assert!(DisplayHandle::from_vm(&vm).is_none());
+
+    let (handle, display, _) = install(&mut vm);
+    let canvas = vm.new_object("TestCanvas").unwrap();
+    select(&mut vm, &display, &canvas);
+    assert!(runtime_stats(&vm).heap_live > initial.heap_live);
+    assert_eq!(runtime_stats(&vm).frames, 0);
+    let mut queue = EventQueue::new(1);
+    handle.pump(&mut vm, &mut queue).unwrap();
+    handle.pump(&mut vm, &mut queue).unwrap();
+    handle.resize(&mut vm, 32, 32).unwrap();
+    assert_eq!(runtime_stats(&vm).frames, 1);
+    vm.new_object("TestCanvas").unwrap();
+    let before = runtime_stats(&vm);
+    vm.collect_garbage();
+    let after = runtime_stats(&vm);
+    assert_eq!(after.gc_count, before.gc_count + 1);
+    assert!(after.swept_total > before.swept_total);
+    assert_eq!(after.heap_live, vm.heap().live());
+}
+
+#[test]
 fn deferred_screen_switches_notify_size_show_hide_and_deliver_fifo_input() {
     let mut loader = ClassLoader::with_bundled_system_lib();
     let mut vm = Vm::new(&mut loader);
