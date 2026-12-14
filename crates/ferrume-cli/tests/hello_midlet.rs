@@ -50,6 +50,10 @@ fn method(out: &mut Vec<u8>, name: u16, desc: u16, code_attr: u16, code: &[u8], 
 }
 
 fn emit_hello_midlet() -> Vec<u8> {
+    emit_midlet("Hello World", 0)
+}
+
+fn emit_midlet(message: &str, collections: usize) -> Vec<u8> {
     let mut cp = Vec::new();
     utf8(&mut cp, "HelloMIDlet"); // 1
     cp.push(CLASS);
@@ -78,7 +82,7 @@ fn emit_hello_midlet() -> Vec<u8> {
     cp.push(FIELDREF);
     cp.extend_from_slice(&12u16.to_be_bytes());
     cp.extend_from_slice(&15u16.to_be_bytes()); // 16 System.out
-    utf8(&mut cp, "Hello World"); // 17
+    utf8(&mut cp, message); // 17
     cp.push(STRING);
     cp.extend_from_slice(&17u16.to_be_bytes()); // 18
     utf8(&mut cp, "java/io/PrintStream"); // 19
@@ -95,7 +99,10 @@ fn emit_hello_midlet() -> Vec<u8> {
     utf8(&mut cp, "pauseApp"); // 25
     utf8(&mut cp, "destroyApp"); // 26
     utf8(&mut cp, "(Z)V"); // 27
-    let cp_count = 28u16;
+    utf8(&mut cp, "gc"); // 28
+    cp.extend_from_slice(&[NAME_AND_TYPE, 0, 28, 0, 6]); // 29 gc()V
+    cp.extend_from_slice(&[METHODREF, 0, 12, 0, 29]); // 30 System.gc
+    let cp_count = 31u16;
 
     let mut out = Vec::new();
     out.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
@@ -119,25 +126,10 @@ fn emit_hello_midlet() -> Vec<u8> {
         &[ALOAD_0, INVOKESPECIAL, 0x00, 0x08, RETURN],
         1,
     );
-    // startApp: getstatic System.out; ldc "Hello World"; invokevirtual println; return
-    method(
-        &mut out,
-        9,
-        6,
-        10,
-        &[
-            GETSTATIC,
-            0x00,
-            0x10,
-            LDC,
-            0x12,
-            INVOKEVIRTUAL,
-            0x00,
-            0x18,
-            RETURN,
-        ],
-        2,
-    );
+    // startApp: request collections, then print the instance-specific message.
+    let mut start = [0xb8, 0, 30].repeat(collections); // invokestatic System.gc
+    start.extend_from_slice(&[GETSTATIC, 0, 16, LDC, 18, INVOKEVIRTUAL, 0, 24, RETURN]);
+    method(&mut out, 9, 6, 10, &start, 2);
     // pauseApp: return
     method(&mut out, 25, 6, 10, &[RETURN], 1);
     // destroyApp(Z)V: return
@@ -217,6 +209,58 @@ quit\n",
         String::from_utf8_lossy(&replay.stdout).trim(),
         "Hello World"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn four_live_workers_keep_separate_metrics_and_logs_when_one_stops() {
+    use ferrume_ui::manager::{InstanceConfig, Manager, State};
+    let dir = std::env::temp_dir().join(format!("ferrume_four_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut manager = Manager::default();
+    for id in 1..=4 {
+        let path = dir.join(format!("guest-{id}.class"));
+        std::fs::write(&path, emit_midlet(&format!("guest-{id}"), id)).unwrap();
+        let config = InstanceConfig::new(path.to_str().unwrap().into(), None).unwrap();
+        assert_eq!(manager.create(config).unwrap(), id);
+        manager.start(id).unwrap();
+    }
+    assert!(manager.list().all(|(_, _, state)| *state == State::Running));
+    for id in 1..=4 {
+        let sample = manager.metrics(id).unwrap();
+        assert!((0.0..=100.0).contains(&sample.cpu_percent));
+        assert!(sample.stats.heap_live > 0);
+        assert!(sample.stats.heap_live <= sample.stats.heap_capacity);
+        assert_eq!(sample.stats.gc_count, id);
+        assert_eq!(sample.stats.frames, 0);
+        assert_eq!(sample.fps, 0.0);
+        assert_eq!(manager.logs(id).unwrap(), format!("guest-{id}\n"));
+    }
+    manager.stop(2).unwrap();
+    assert!(manager.metrics(2).is_err());
+    assert!(manager.logs(5).is_err());
+    assert!(manager.metrics(0).is_err());
+    for id in [1, 3, 4] {
+        manager.pause(id).unwrap();
+        let paused = manager.metrics(id).unwrap();
+        assert_eq!((paused.cpu_percent, paused.fps), (0.0, 0.0));
+        manager.resume(id).unwrap();
+        let resumed = manager.metrics(id).unwrap();
+        assert_eq!(resumed.stats.gc_count, paused.stats.gc_count + id);
+        assert_eq!(manager.logs(id).unwrap(), format!("guest-{id}\n").repeat(2));
+    }
+    assert_eq!(manager.logs(2).unwrap(), "guest-2\n");
+    for (id, _, state) in manager.list() {
+        assert_eq!(
+            *state,
+            if id == 2 {
+                State::Stopped
+            } else {
+                State::Running
+            }
+        );
+    }
+    drop(manager);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
