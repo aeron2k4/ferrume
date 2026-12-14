@@ -9,6 +9,8 @@
 //!
 //! File hỏng/cắt ngắn/magic sai → in lỗi có kiểu ra stderr, thoát khác 0; không panic.
 
+mod manager;
+
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -37,6 +39,7 @@ fn run() -> Result<(), String> {
     };
 
     match command.as_str() {
+        "manager" => manager::run(&args[2..]),
         "classfile" | "class" => {
             let path = args.get(2).ok_or_else(|| usage(prog))?;
             classfile_command(path)
@@ -86,7 +89,7 @@ fn run() -> Result<(), String> {
 
 fn usage(prog: &str) -> String {
     format!(
-        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window] [--frames N]   chạy MIDlet (mặc định headless)\n  {prog} help"
+        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window] [--frames N]   chạy MIDlet (mặc định headless)\n  {prog} manager [--help]   quản lý nhiều MIDlet qua stdin\n  {prog} help"
     )
 }
 
