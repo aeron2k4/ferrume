@@ -8,6 +8,9 @@ pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 use std::collections::VecDeque;
 
+mod metrics;
+pub use metrics::{Metrics, MetricsSampler, RuntimeStats};
+
 /// Input delivered in FIFO order by the host to the MIDP event thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputEvent {
