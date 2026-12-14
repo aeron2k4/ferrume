@@ -13,7 +13,7 @@ use std::rc::Rc;
 use ferrume_gfx::{Font, GfxError, Graphics, Image};
 use ferrume_jvm::classloader::classgen::{
     ACC_ABSTRACT, ACC_FINAL, ACC_NATIVE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC, ACC_SUPER,
-    ClassField, ClassMethod, ConstantValue, emit_class_with_methods,
+    ClassField, ClassMethod, ConstantValue, emit_class_with_methods_and_interfaces,
 };
 use ferrume_jvm::interpreter::{ArrayKind, HeapEntry, InterpError, NativeFn, ObjRef, Value, Vm};
 
@@ -50,7 +50,7 @@ pub fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
     vm.retain_external_root(&default_font);
     vm.set_native_state(RasterState { default_font });
     display::register(vm)?;
-    screen::register(vm);
+    screen::register(vm)?;
     Ok(())
 }
 
@@ -78,13 +78,34 @@ fn register_type(
     constants: &[(&str, i32)],
     methods: &[Binding],
 ) {
+    register_api(
+        vm,
+        class,
+        parent,
+        flags,
+        &[],
+        constants
+            .iter()
+            .map(|&(name, value)| (name, Some(value), "I")),
+        methods,
+    );
+}
+
+fn register_api<'a>(
+    vm: &mut Vm<'_>,
+    class: &str,
+    parent: &str,
+    flags: u16,
+    interfaces: &[&str],
+    constants: impl Iterator<Item = (&'a str, Option<i32>, &'a str)>,
+    methods: &[Binding],
+) {
     let fields: Vec<ClassField> = constants
-        .iter()
-        .map(|&(name, value)| ClassField {
+        .map(|(name, value, descriptor)| ClassField {
             name: name.into(),
-            descriptor: "I".into(),
+            descriptor: descriptor.into(),
             access_flags: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            constant_value: Some(ConstantValue::Int(value)),
+            constant_value: value.map(ConstantValue::Int),
         })
         .collect();
     let declarations: Vec<ClassMethod> = methods
@@ -102,7 +123,14 @@ fn register_type(
         .collect();
     vm.loader_mut().insert_system_class(
         class,
-        emit_class_with_methods(class, Some(parent), flags, &fields, &declarations),
+        emit_class_with_methods_and_interfaces(
+            class,
+            Some(parent),
+            flags,
+            interfaces,
+            &fields,
+            &declarations,
+        ),
     );
     for &(name, descriptor, function, flags) in methods {
         if flags & ACC_ABSTRACT == 0 {

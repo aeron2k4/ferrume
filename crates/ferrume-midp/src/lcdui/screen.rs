@@ -1,5 +1,6 @@
 //! High-level screens keep Java references in traced heap fields, including callbacks.
 use super::*;
+mod choice;
 mod controls;
 mod editor;
 use display::refresh;
@@ -66,7 +67,7 @@ fn check_index(vm: &mut Vm<'_>, o: &Value, i: i32) -> Result<(), InterpError> {
     }
     Ok(())
 }
-pub(super) fn register(vm: &mut Vm<'_>) {
+pub(super) fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
     editor::register(vm);
     controls::register(vm);
     register_type(
@@ -165,6 +166,19 @@ pub(super) fn register(vm: &mut Vm<'_>) {
             ("deleteAll", "()V", delete, ACC_PUBLIC),
         ],
     );
+    choice::register(vm)
+}
+fn command_constant(
+    vm: &mut Vm<'_>,
+    class: &str,
+    name: &str,
+    label: &str,
+    kind: i32,
+) -> Result<(), InterpError> {
+    let c = vm.new_object(COMMAND)?;
+    let title = Value::Reference(vm.heap_mut().alloc_string(label.into())?);
+    command(vm, &[c.clone(), title, Value::Int(kind), Value::Int(0)])?;
+    vm.init_static_reference(class, name, c)
 }
 fn command(vm: &mut Vm<'_>, a: &[Value]) -> NativeResult {
     reference(&a[1])?;
@@ -330,6 +344,10 @@ pub(super) fn input(vm: &mut Vm<'_>, o: &Value, event: InputEvent) -> Result<(),
     if field(vm, &entry, "$constraints") != Value::Null && (key >= 32 || key == -8) {
         return editor::edit(vm, &entry, key);
     }
+    if choice::handle(vm, o, &entry, key)? {
+        refresh(vm, o)?;
+        return Ok(());
+    }
     if matches!(key, -3 | -4) {
         controls::adjust(vm, &entry, key == -4)?;
     }
@@ -401,6 +419,7 @@ pub(super) fn paint(vm: &mut Vm<'_>, o: &Value, image: &mut Image) -> Result<(),
     for (row, i) in viewport(vm, o, h).enumerate() {
         let entry = item(vm, o, i);
         let mut caption = text(vm, &entry, "$label");
+        choice::describe(vm, o, &entry, i, &mut caption);
         controls::describe(vm, &entry, &mut caption);
         if field(vm, &entry, "$constraints") != Value::Null {
             caption.push_str(": ");
