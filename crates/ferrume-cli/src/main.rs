@@ -47,10 +47,20 @@ fn run() -> Result<(), String> {
             let mut class = None;
             let mut window = false;
             let mut frame_limit = None;
+            let mut rms_dir = None;
             let mut options = args[3..].iter();
             while let Some(option) = options.next() {
                 match option.as_str() {
                     "--window" => window = true,
+                    "--rms-dir" => {
+                        rms_dir = Some(
+                            options
+                                .next()
+                                .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                                .ok_or("--rms-dir requires a directory")?
+                                .as_str(),
+                        );
+                    }
                     "--frames" => {
                         let count = options
                             .next()
@@ -74,7 +84,7 @@ fn run() -> Result<(), String> {
                 frame_limit,
                 ..Default::default()
             });
-            run_command(path, class, options)
+            run_command(path, class, options, rms_dir)
         }
         "-h" | "--help" | "help" => {
             print!("{}", usage(prog));
@@ -86,7 +96,7 @@ fn run() -> Result<(), String> {
 
 fn usage(prog: &str) -> String {
     format!(
-        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window] [--frames N]   chạy MIDlet (mặc định headless)\n  {prog} help"
+        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window] [--frames N] [--rms-dir DIR]   chạy MIDlet (mặc định headless)\n  {prog} help"
     )
 }
 
@@ -108,6 +118,7 @@ fn run_command(
     path: &str,
     class_arg: Option<&str>,
     window: Option<ferrume_ui::WindowOptions>,
+    rms_dir: Option<&str>,
 ) -> Result<(), String> {
     use ferrume_jvm::classloader::{AppJar, ClassLoader, SystemClassLib};
     use ferrume_jvm::interpreter::Vm;
@@ -195,6 +206,9 @@ fn run_command(
     vm.set_audio_mixer(mixer.handle());
     ferrume_midp::register_audio_natives(&mut vm);
     let mut manager = MidletManager::new(descriptor);
+    if let Some(dir) = rms_dir {
+        manager.set_rms_directory(dir).map_err(|e| e.to_string())?;
+    }
     manager.start(&mut vm).map_err(|e| e.to_string())?;
     let display = ferrume_midp::lcdui::DisplayHandle::from_vm(&vm)
         .ok_or("MIDlet display was not installed")?;

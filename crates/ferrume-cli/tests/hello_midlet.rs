@@ -27,6 +27,29 @@ const GETSTATIC: u8 = 0xb2;
 const LDC: u8 = 0x12;
 const RETURN: u8 = 0xb1;
 
+#[test]
+fn explicit_rms_directory_is_used() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/hello-rms-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    let class = path.join("HelloMIDlet.class");
+    std::fs::write(&class, emit_hello_midlet()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ferrume-cli"))
+        .arg("run")
+        .arg(class)
+        .arg("--rms-dir")
+        .arg(path.join("instance"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(path.join("instance/rms.lock").is_file());
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 fn utf8(cp: &mut Vec<u8>, s: &str) {
     cp.push(1);
     cp.extend_from_slice(&(s.len() as u16).to_be_bytes());
