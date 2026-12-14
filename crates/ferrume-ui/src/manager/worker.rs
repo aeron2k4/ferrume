@@ -64,6 +64,7 @@ fn run(
     vm.set_native_state(log);
     vm.set_audio_mixer(mixer.handle());
     ferrume_midp::register_audio_natives(&mut vm);
+    config.install(&mut vm)?;
     let mut midlet = MidletManager::new(descriptor);
     let sampler = MetricsSampler::new(runtime_stats(&vm));
     midlet.start(&mut vm).map_err(|e| e.to_string())?;

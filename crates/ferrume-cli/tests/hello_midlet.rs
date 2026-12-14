@@ -221,7 +221,8 @@ fn four_live_workers_keep_separate_metrics_and_logs_when_one_stops() {
     for id in 1..=4 {
         let path = dir.join(format!("guest-{id}.class"));
         std::fs::write(&path, emit_midlet(&format!("guest-{id}"), id)).unwrap();
-        let config = InstanceConfig::new(path.to_str().unwrap().into(), None).unwrap();
+        let mut config = InstanceConfig::new(path.to_str().unwrap().into(), None).unwrap();
+        config.heap_slots = id * 4096;
         assert_eq!(manager.create(config).unwrap(), id);
         manager.start(id).unwrap();
     }
@@ -231,6 +232,7 @@ fn four_live_workers_keep_separate_metrics_and_logs_when_one_stops() {
         assert!((0.0..=100.0).contains(&sample.cpu_percent));
         assert!(sample.stats.heap_live > 0);
         assert!(sample.stats.heap_live <= sample.stats.heap_capacity);
+        assert_eq!(sample.stats.heap_capacity, id * 4096);
         assert_eq!(sample.stats.gc_count, id);
         assert_eq!(sample.stats.frames, 0);
         assert_eq!(sample.fps, 0.0);
