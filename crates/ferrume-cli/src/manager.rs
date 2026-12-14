@@ -5,6 +5,8 @@ const HELP: &str = "Manager reads one command per line. Quote paths with spaces.
   create PATH [CLASS]   create a stopped instance and print its ID
   list                  show IDs, states and applications
   start ID | pause ID | resume ID | stop ID
+  logs ID               show recent console output for one instance
+  metrics ID            sample CPU, heap slots, GC and FPS since start/resume/last query
   clone ID              copy settings into a new stopped instance
   export ID FILE        write versioned JSON
   import FILE           load JSON into a new stopped instance
@@ -78,6 +80,27 @@ fn execute(manager: &mut Manager, line: &str) -> Result<bool, String> {
         ["pause", value] => manager.pause(id(value)?)?,
         ["resume", value] => manager.resume(id(value)?)?,
         ["stop", value] => manager.stop(id(value)?)?,
+        ["metrics", value] => {
+            let id = id(value)?;
+            let metrics = manager.metrics(id)?;
+            let stats = metrics.stats;
+            println!(
+                "[{id}] cpu={:.2}% heap={}/{} slots gc={} swept={} fps={:.2} frames={}",
+                metrics.cpu_percent,
+                stats.heap_live,
+                stats.heap_capacity,
+                stats.gc_count,
+                stats.swept_total,
+                metrics.fps,
+                stats.frames
+            );
+        }
+        ["logs", value] => {
+            let id = id(value)?;
+            for line in manager.logs(id)?.lines() {
+                println!("[{id}] {line}");
+            }
+        }
         ["command", value] => println!("{}", manager.config(id(value)?)?.command()?),
         ["export", value, file] => {
             let json = manager.config(id(value)?)?.export()?;

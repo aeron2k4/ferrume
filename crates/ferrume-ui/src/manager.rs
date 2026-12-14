@@ -1,5 +1,6 @@
 //! Headless instance management and shared MIDlet loading.
 
+use ferrume_core::{InstanceLog, Metrics};
 use ferrume_jvm::classfile::ClassFile;
 use ferrume_jvm::classloader::{AppJar, ClassLoader, SystemClassLib};
 use ferrume_midp::MidletDescriptor;
@@ -19,6 +20,7 @@ pub enum State {
 }
 
 struct Instance {
+    log: InstanceLog,
     config: InstanceConfig,
     state: State,
     worker: Option<Worker>,
@@ -64,6 +66,7 @@ impl Manager {
     pub fn create(&mut self, config: InstanceConfig) -> Result<usize, String> {
         config.validate()?;
         self.instances.push(Instance {
+            log: InstanceLog::new(self.instances.len() + 1),
             config,
             state: State::Stopped,
             worker: None,
@@ -94,6 +97,27 @@ impl Manager {
         Ok(&self.instance(id)?.config)
     }
 
+    /// Recent console output for this ID, retained across stops and restarts.
+    pub fn logs(&mut self, id: usize) -> Result<String, String> {
+        Ok(self.instance(id)?.log.snapshot())
+    }
+
+    /// Sample since start, resume or the previous query for this ID.
+    /// Paused instances report current counters with zero CPU and FPS.
+    pub fn metrics(&mut self, id: usize) -> Result<Metrics, String> {
+        let instance = self.instance(id)?;
+        let worker = instance
+            .worker
+            .as_ref()
+            .ok_or_else(|| format!("instance {id} is {:?}", instance.state))?;
+        let (reply, result) = std::sync::mpsc::channel();
+        worker.send(Action::Metrics(reply));
+        result
+            .recv()
+            .map_err(|_| format!("instance {id} exited before sampling"))?
+            .map_err(|e| format!("instance {id}: {e}"))
+    }
+
     pub fn duplicate(&mut self, id: usize) -> Result<usize, String> {
         let config = self.config(id)?.clone();
         self.create(config)
@@ -104,7 +128,10 @@ impl Manager {
         if instance.worker.is_some() {
             return Err(format!("instance {id} already started"));
         }
-        instance.worker = Some(Worker::spawn(id, instance.config.clone())?);
+        instance.worker = Some(Worker::spawn(
+            instance.log.clone(),
+            instance.config.clone(),
+        )?);
         instance.acknowledge(State::Running)
     }
 
