@@ -34,6 +34,9 @@ CANVAS painted
 
 ## Điều khiển
 
+- Mặc định cửa sổ hiển thị bàn phím ảo bên dưới Canvas. Nhấn bằng chuột hoặc chạm để gửi phím.
+- Thêm `--resizable` sau `--window` để ẩn bàn phím ảo và cho phép đổi kích thước cửa sổ.
+- Nhấn `F12` để lưu Canvas ở kích thước gốc vào `ferrume-<timestamp>.png` trong thư mục hiện tại.
 - Mũi tên hoặc `2/4/6/8`: di chuyển điểm vàng.
 - Enter/Space tương ứng FIRE; `0`–`9`, `*`, `#` giữ keycode MIDP.
 - F1/F2, Backspace, Escape gửi keycode thiết bị `-6` đến `-9`.
