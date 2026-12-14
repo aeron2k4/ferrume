@@ -56,6 +56,7 @@ pub fn run(vm: &mut Vm<'_>, display: DisplayHandle, options: WindowOptions) -> R
         keys: Keys::default(),
         frames: 0,
         next_frame: Instant::now(),
+        last_tick: Instant::now(),
         error: None,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
@@ -143,6 +144,7 @@ struct WindowApp<'vm, 'loader> {
     keys: Keys,
     frames: u64,
     next_frame: Instant,
+    last_tick: Instant,
     error: Option<String>,
 }
 
@@ -199,6 +201,10 @@ impl WindowApp<'_, '_> {
     }
 
     fn draw(&mut self) -> Result<(), String> {
+        let millis = self.last_tick.elapsed().as_millis() as u64;
+        self.last_tick += Duration::from_millis(millis);
+        self.vm.advance_virtual_time(millis);
+        self.vm.run_scheduler_slice(8).map_err(|e| e.to_string())?;
         self.display
             .pump(self.vm, &mut self.events)
             .map_err(|e| e.to_string())?;
