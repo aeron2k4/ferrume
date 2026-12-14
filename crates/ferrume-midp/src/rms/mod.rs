@@ -134,9 +134,18 @@ pub fn register(vm: &mut Vm<'_>, directory: Option<&Path>) -> std::io::Result<()
     Ok(())
 }
 
+// Allocate through the class loader so catch(RecordStoreException) also
+// matches subclasses the application has never referenced directly.
+fn java_error(vm: &mut Vm<'_>, class: &str) -> InterpError {
+    match vm.new_object(class) {
+        Ok(object) => InterpError::Java(object),
+        Err(error) => error,
+    }
+}
+
 fn exception(vm: &mut Vm<'_>, a: &[Value]) -> NativeResult {
     if let Some(msg) = a.get(1) {
-        set_field(vm, &a[0], "detailMessage", msg.clone());
+        set_field(vm, &a[0], "message", msg.clone());
     }
     Ok(Value::Null)
 }

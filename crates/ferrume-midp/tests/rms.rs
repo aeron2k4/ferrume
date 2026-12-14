@@ -100,10 +100,14 @@ fn restart_isolated_stores_and_reject_closed_handles() {
         }
         assert_eq!(call("getNextRecordID", "()I", vec![]).unwrap(), Int(3));
         assert_eq!(call("getVersion", "()I", vec![]).unwrap(), Int(4));
-        assert!(call("getRecord", "(I)[B", vec![Int(1)]).is_err());
+        let missing = call("getRecord", "(I)[B", vec![Int(1)]).unwrap_err();
         let result = call("getRecord", "(I)[B", vec![Int(2)]).unwrap();
         call("closeRecordStore", "()V", vec![]).unwrap();
         assert!(call("getNumRecords", "()I", vec![]).is_err());
+        let ferrume_jvm::interpreter::InterpError::Java(exception) = missing else {
+            panic!("expected Java exception")
+        };
+        assert!(vm.is_instance_of(&exception, "javax/microedition/rms/RecordStoreException"));
         let Some(HeapEntry::Array(array)) = vm.heap().get(result.as_reference().unwrap().unwrap())
         else {
             panic!()
