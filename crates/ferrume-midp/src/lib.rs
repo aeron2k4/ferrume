@@ -7,6 +7,7 @@ use ferrume_jvm::classloader::AppJar;
 use ferrume_jvm::interpreter::native;
 use ferrume_jvm::interpreter::{InvokeKindKind, Value, Vm};
 
+pub mod gcf;
 pub mod lcdui;
 
 /// MIDlet metadata merged from JAR manifest and optional JAD properties.
@@ -298,6 +299,7 @@ impl MidletManager {
         }
 
         native::register_minimal_natives(vm);
+        gcf::register(vm);
         lcdui::register(vm).map_err(|error| MidletError::ClassLoad {
             class: "javax/microedition/lcdui/Display".into(),
             cause: error.to_string(),

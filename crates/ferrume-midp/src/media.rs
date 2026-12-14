@@ -208,7 +208,7 @@ fn player_close(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     Ok(Value::Null)
 }
 
-fn read_string(vm: &Vm<'_>, value: &Value) -> Result<String, InterpError> {
+pub(super) fn read_string(vm: &Vm<'_>, value: &Value) -> Result<String, InterpError> {
     let reference = reference(value)?;
     match vm.heap().get(reference) {
         Some(HeapEntry::String(value)) => Ok(value.clone()),

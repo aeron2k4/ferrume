@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+ureq = { version = "3", default-features = false }
 ferrume-audio = { path = "../ferrume-audio" }
 ferrume-core = { path = "../ferrume-core" }
 ferrume-jvm = { path = "../ferrume-jvm" }
