@@ -205,10 +205,20 @@ impl WindowApp<'_, '_> {
         self.last_tick += Duration::from_millis(millis);
         self.vm.advance_virtual_time(millis);
         self.vm.run_scheduler_slice(8).map_err(|e| e.to_string())?;
+        let window = self.window.as_ref().expect("window created");
+        let size = window.inner_size();
+        if self.options.resizable && size.width > 0 && size.height > 0 {
+            // Match the initial 2x zoom. Coalesce resize bursts and retry on a full queue.
+            let logical = size.to_logical::<i32>(window.scale_factor() * 2.0);
+            let width = logical.width.max(1);
+            let height = logical.height.max(1);
+            if self.display.size() != (width, height) {
+                self.enqueue(InputEvent::Resize { width, height });
+            }
+        }
         self.display
             .pump(self.vm, &mut self.events)
             .map_err(|e| e.to_string())?;
-        let size = self.window.as_ref().expect("window created").inner_size();
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
