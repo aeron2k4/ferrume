@@ -5,6 +5,7 @@ use ferrume_gfx::Rect;
 use ferrume_jvm::interpreter::InvokeKindKind;
 
 use super::*;
+mod game_canvas;
 
 const DISPLAY: &str = "javax/microedition/lcdui/Display";
 const DISPLAYABLE: &str = "javax/microedition/lcdui/Displayable";
@@ -172,6 +173,7 @@ impl DisplayHandle {
                         self.transition(vm)?;
                         continue;
                     }
+                    event if game_canvas::consume(vm, &current, &event) => continue,
                     InputEvent::KeyPressed(key) => ("keyPressed", vec![Value::Int(key)]),
                     InputEvent::KeyRepeated(key) => ("keyRepeated", vec![Value::Int(key)]),
                     InputEvent::KeyReleased(key) => ("keyReleased", vec![Value::Int(key)]),
@@ -227,6 +229,7 @@ impl DisplayHandle {
                 vm.release_external_root(&previous);
                 self.0.borrow_mut().dirty = Some(self.full_rect());
                 if vm.is_instance_of(&previous, CANVAS) {
+                    game_canvas::clear(vm, &previous);
                     callback(vm, &previous, "hideNotify", "()V", vec![])?;
                 }
                 self.notify_size(vm, &next)?;
@@ -251,6 +254,7 @@ impl DisplayHandle {
         {
             set_field(vm, canvas, "$width", Value::Int(width));
             set_field(vm, canvas, "$height", Value::Int(height));
+            game_canvas::resize(vm, canvas, width, height)?;
             callback(
                 vm,
                 canvas,
@@ -486,6 +490,7 @@ pub(super) fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
             ("setFullScreenMode", "(Z)V", noop, ACC_PUBLIC),
         ],
     );
+    game_canvas::register(vm);
     let device = profile(vm);
     let framebuffer = Image::new(device.width, device.height).map_err(|e| gfx_error(vm, e))?;
     vm.set_native_state(DisplayHandle(Rc::new(RefCell::new(DisplayState {
@@ -694,7 +699,10 @@ fn standard_key(vm: &mut Vm<'_>, key: i32) -> Result<i32, InterpError> {
 }
 fn game_action(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let key = standard_key(vm, int(args, 1)?)?;
-    Ok(Value::Int(match key {
+    Ok(Value::Int(action(key)))
+}
+fn action(key: i32) -> i32 {
+    match key {
         -1 | 50 => 1,
         -2 | 56 => 6,
         -3 | 52 => 2,
@@ -705,7 +713,7 @@ fn game_action(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
         -8 | 55 => 11,
         -9 | 57 => 12,
         _ => 0,
-    }))
+    }
 }
 fn key_code(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     Ok(Value::Int(match int(args, 1)? {

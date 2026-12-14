@@ -10,7 +10,7 @@ MIDP APIs còn lại tiếp tục được bổ sung.
 |---|---|---|
 | `ferrume-core` | nền tảng dùng chung | — |
 | `ferrume-jvm` | khung JVM | `audio`, `core` |
-| `ferrume-midp` | lifecycle MIDlet, LCDUI Canvas, Screen và audio | `audio`, `jvm`, `core`, `gfx` |
+| `ferrume-midp` | lifecycle MIDlet, LCDUI, Game API, RMS, GCF và audio | `audio`, `jvm`, `core`, `gfx` |
 | `ferrume-gfx` | khung đồ hoạ | `core` |
 | `ferrume-audio` | MIDI/WAV mixer nền + đầu ra âm thanh | `core` |
 | `ferrume-ui` | khung UI | `core`, `jvm`, `midp`, `gfx`, `audio` |
@@ -78,6 +78,27 @@ quit
 `clone` sao chép cấu hình vào một máy mới đang dừng. `export` lưu cấu hình JSON
 có phiên bản. `command` in lệnh chạy độc lập dùng được trong shell POSIX. Mỗi máy
 có VM, heap và luồng hệ điều hành riêng. `quit` hoặc EOF dừng tất cả máy.
+## GameCanvas và lưu game bằng RMS
+
+```sh
+cargo run -p ferrume-midp --example build_canvas_sample -- target/game-sample game
+cargo run -p ferrume-cli -- run target/game-sample/GameDemo.jar --window --rms-dir target/game-rms
+```
+
+Trong [GameDemo](samples/game/GameDemo.java), dùng phím mũi tên hoặc `2/4/6/8`
+đưa ô vàng qua các lối trống giữa những cột chướng ngại tới ô xanh lá.
+Nhấn `5` để chơi lại. Mỗi bước hợp lệ lưu ngay vị trí. Đóng cửa sổ rồi
+chạy lại lệnh thứ hai để tiếp tục. Thư mục mẫu nằm trong `target` nên
+`cargo clean` sẽ xoá bản lưu này.
+
+Mỗi instance dùng một thư mục riêng. Khi nhúng vào ứng dụng Rust, gọi
+`manager.set_rms_directory(path)?` trước `manager.start(&mut vm)?`.
+Nếu không cấu hình thư mục, RMS chỉ lưu trong bộ nhớ trong phiên chạy.
+FerruME khoá thư mục cho một instance, giới hạn mỗi store ở 16 MiB tính
+cả metadata, đồng bộ tệp tạm rồi đổi tên nguyên tử trong cùng thư mục.
+Trên Unix, FerruME còn đồng bộ thư mục sau khi đổi tên hoặc xoá tệp.
+RMS hỗ trợ `RecordFilter`, `RecordComparator` và `RecordEnumeration`.
+Chưa hỗ trợ chia sẻ store giữa các suite hay `RecordListener`.
 
 ## MIDP audio
 

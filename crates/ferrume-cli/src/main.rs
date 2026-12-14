@@ -61,7 +61,7 @@ fn run() -> Result<(), String> {
 
 fn usage(prog: &str) -> String {
     format!(
-        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window [--resizable] [--frames N]]   chạy MIDlet (mặc định headless)\n    [--width N] [--height N] [--heap-slots N] [--no-audio] [--allow-http] [--allow-socket]\n  {prog} manager [--help]   quản lý nhiều MIDlet qua stdin\n  {prog} help"
+        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window [--resizable] [--frames N]]   chạy MIDlet (mặc định headless)\n    [--width N] [--height N] [--heap-slots N] [--rms-dir DIR] [--no-audio] [--allow-http] [--allow-socket]\n  {prog} manager [--help]   quản lý nhiều MIDlet qua stdin\n  {prog} help"
     )
 }
 
@@ -94,6 +94,9 @@ fn run_command(
     ferrume_midp::register_audio_natives(&mut vm);
     let display = config.install(&mut vm)?;
     let mut manager = MidletManager::new(descriptor);
+    if let Some(dir) = config.rms_dir {
+        manager.set_rms_directory(dir).map_err(|e| e.to_string())?;
+    }
     manager.start(&mut vm).map_err(|e| e.to_string())?;
     if let Some(mut options) = window {
         options.title = manager

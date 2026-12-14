@@ -5,7 +5,7 @@ use ferrume_core::{EventQueue, InputEvent};
 use ferrume_gfx::Image;
 use ferrume_jvm::classloader::{AppJar, ClassLoader};
 use ferrume_jvm::interpreter::{HeapEntry, Value, Vm};
-use ferrume_midp::lcdui::DeviceProfile;
+use ferrume_midp::lcdui::{DeviceProfile, DisplayHandle};
 use ferrume_midp::{MidletDescriptor, MidletManager};
 
 #[path = "../../../samples/canvas/build.rs"]
@@ -32,6 +32,69 @@ fn unchanged_outside(before: &Image, after: &Image, region: (i32, i32, i32, i32)
             }
         }
     }
+}
+
+#[test]
+fn game_jar_moves_over_tiles_and_restarts_from_filtered_save() {
+    if Command::new("javac")
+        .arg("-version")
+        .output()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return;
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/game-{}", std::process::id()));
+    let path = sample::build_demo(&output, "game", "GameDemo", "Game").unwrap();
+    for launch in 0..3 {
+        let jar = AppJar::open(&path).unwrap();
+        let mut manager = MidletManager::new(MidletDescriptor::from_jar(&jar).unwrap());
+        manager.set_rms_directory(output.join("rms")).unwrap();
+        let mut loader = ClassLoader::with_bundled_system_lib();
+        loader.set_application_jar_source(jar);
+        let mut vm = Vm::new(&mut loader);
+        manager.start(&mut vm).unwrap();
+        let display = DisplayHandle::from_vm(&vm).unwrap();
+        let mut events = EventQueue::new(16);
+        display.pump(&mut vm, &mut events).unwrap();
+        let image = display.framebuffer();
+        assert_eq!(image.pixel(210, 250), Some(0xff33cc88));
+        assert_eq!(image.pixel(70, 70), Some(0xff101820));
+        assert_eq!(image.pixel([30, 50, 90][launch], 70), Some(0xffffcc33));
+        if launch == 0 {
+            vm.collect_garbage();
+            for _ in 0..2 {
+                events.push(InputEvent::KeyPressed(-4)).unwrap();
+                events.push(InputEvent::KeyReleased(-4)).unwrap();
+            }
+            display.pump(&mut vm, &mut events).unwrap();
+            assert_eq!(display.framebuffer().pixel(30, 70), Some(0xff45759a));
+            assert_eq!(display.framebuffer().pixel(50, 70), Some(0xffffcc33));
+        } else if launch == 1 {
+            // A later valid save wins by comparator. The furthest slot is a gap
+            // and must be rejected by the Java filter before sorting.
+            use ferrume_jvm::interpreter::{ArrayKind, InvokeKindKind};
+            let board = field(&vm, manager.instance().unwrap(), "board");
+            let store = field(&vm, &board, "save");
+            for x in [3, 8] {
+                let data = vm
+                    .heap_mut()
+                    .alloc_array(ArrayKind::Byte, None, vec![Value::Int(x), Value::Int(0)])
+                    .unwrap();
+                vm.invoke_virtual(
+                    "javax/microedition/rms/RecordStore",
+                    "addRecord",
+                    "([BII)I",
+                    store.clone(),
+                    vec![Value::Reference(data), Value::Int(0), Value::Int(2)],
+                    InvokeKindKind::Virtual,
+                )
+                .unwrap();
+            }
+        }
+        manager.destroy(&mut vm, true).unwrap();
+    }
+    std::fs::remove_dir_all(output).unwrap();
 }
 
 #[test]

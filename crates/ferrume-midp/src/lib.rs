@@ -9,6 +9,7 @@ use ferrume_jvm::interpreter::{InvokeKindKind, Value, Vm};
 
 pub mod gcf;
 pub mod lcdui;
+pub mod rms;
 
 /// Snapshot one VM without copying pixels or initializing a display.
 #[must_use]
@@ -264,6 +265,7 @@ pub struct MidletManager {
     descriptor: MidletDescriptor,
     state: MidletState,
     instance: Option<Value>,
+    rms_dir: Option<std::path::PathBuf>,
 }
 
 impl MidletManager {
@@ -274,7 +276,24 @@ impl MidletManager {
             descriptor,
             state: MidletState::NotStarted,
             instance: None,
+            rms_dir: None,
         }
+    }
+
+    /// Select an exclusive save directory for this instance before `start`.
+    /// Without a directory the VM keeps records in memory only.
+    pub fn set_rms_directory(
+        &mut self,
+        path: impl Into<std::path::PathBuf>,
+    ) -> Result<(), MidletError> {
+        if self.state != MidletState::NotStarted {
+            return Err(MidletError::InvalidState {
+                operation: "set_rms_directory",
+                state: self.state,
+            });
+        }
+        self.rms_dir = Some(path.into());
+        Ok(())
     }
 
     /// Current lifecycle state.
@@ -315,6 +334,10 @@ impl MidletManager {
 
         native::register_minimal_natives(vm);
         gcf::register(vm);
+        rms::register(vm, self.rms_dir.as_deref()).map_err(|error| MidletError::ClassLoad {
+            class: "javax/microedition/rms/RecordStore".into(),
+            cause: error.to_string(),
+        })?;
         lcdui::register(vm).map_err(|error| MidletError::ClassLoad {
             class: "javax/microedition/lcdui/Display".into(),
             cause: error.to_string(),
@@ -424,6 +447,7 @@ impl MidletManager {
     }
 
     fn release_instance(&mut self, vm: &mut Vm<'_>) {
+        rms::reset(vm);
         if let Some(instance) = self.instance.take() {
             vm.release_external_root(&instance);
         }

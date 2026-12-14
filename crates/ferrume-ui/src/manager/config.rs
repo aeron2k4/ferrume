@@ -12,6 +12,7 @@ pub struct InstanceConfig {
     version: u32,
     pub path: String,
     pub class: Option<String>,
+    pub rms_dir: Option<String>,
     #[serde(default)]
     pub allow_http: bool,
     #[serde(default)]
@@ -47,6 +48,7 @@ impl InstanceConfig {
             version: VERSION,
             path,
             class,
+            rms_dir: None,
             allow_http: false,
             allow_socket: false,
             resizable: false,
@@ -68,6 +70,13 @@ impl InstanceConfig {
         }
         if self.path.trim().is_empty() || self.path.contains('\0') {
             return Err("invalid application path".into());
+        }
+        if self
+            .rms_dir
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || s.contains('\0'))
+        {
+            return Err("invalid RMS directory".into());
         }
         if self.width <= 0 || self.height <= 0 || self.heap_slots == 0 {
             return Err("width, height and heap slots must be positive".into());
@@ -122,6 +131,9 @@ impl InstanceConfig {
             self.path.clone(),
         ];
         args.extend(self.class.iter().cloned());
+        if let Some(dir) = &self.rms_dir {
+            args.extend(["--rms-dir".into(), dir.clone()]);
+        }
         if self.resizable {
             args.extend(["--window".into(), "--resizable".into()]);
         }

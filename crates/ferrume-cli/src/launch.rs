@@ -30,6 +30,9 @@ pub fn parse(
             "--allow-http" => config.allow_http = true,
             "--allow-socket" => config.allow_socket = true,
             "--no-audio" => config.audio = false,
+            "--rms-dir" => {
+                config.rms_dir = Some(options.next().ok_or("--rms-dir requires a path")?.clone());
+            }
             "--width" => config.width = positive(option, options.next())?,
             "--height" => config.height = positive(option, options.next())?,
             "--heap-slots" => config.heap_slots = positive(option, options.next())?,

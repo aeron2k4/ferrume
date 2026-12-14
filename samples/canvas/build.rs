@@ -29,6 +29,7 @@ pub fn build_demo(
     let mut vm = Vm::new(&mut loader);
     native::register_minimal_natives(&mut vm);
     ferrume_midp::lcdui::register(&mut vm)?;
+    ferrume_midp::rms::register(&mut vm, None)?;
     for name in [
         "javax/microedition/midlet/MIDlet",
         "javax/microedition/lcdui/Display",
@@ -51,6 +52,16 @@ pub fn build_demo(
         "javax/microedition/lcdui/AlertType",
         "javax/microedition/lcdui/Command",
         "javax/microedition/lcdui/CommandListener",
+        "javax/microedition/lcdui/game/GameCanvas",
+        "javax/microedition/lcdui/game/Layer",
+        "javax/microedition/lcdui/game/LayerManager",
+        "javax/microedition/lcdui/game/Sprite",
+        "javax/microedition/lcdui/game/TiledLayer",
+        "javax/microedition/rms/RecordStore",
+        "javax/microedition/rms/RecordEnumeration",
+        "javax/microedition/rms/RecordComparator",
+        "javax/microedition/rms/RecordFilter",
+        "javax/microedition/rms/RecordStoreException",
     ] {
         let path = sdk.join(format!("{name}.class"));
         fs::create_dir_all(path.parent().ok_or("class path has no parent")?)?;
@@ -84,7 +95,11 @@ pub fn build_demo(
     let main = format!("sample/{class}.class");
     jar.start_file(&main, options)?;
     jar.write_all(&fs::read(classes.join(main))?)?;
-    if class == "CanvasDemo" {
+    if class == "GameDemo" {
+        let name = "sample/GameDemo$Board.class";
+        jar.start_file(name, options)?;
+        jar.write_all(&fs::read(classes.join(name))?)?;
+    } else if class == "CanvasDemo" {
         let name = "sample/CanvasDemo$DemoCanvas.class";
         jar.start_file(name, options)?;
         jar.write_all(&fs::read(classes.join(name))?)?;
