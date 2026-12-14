@@ -10,6 +10,7 @@ ferrume-midp = { path = "../ferrume-midp" }
 ferrume-gfx = { path = "../ferrume-gfx" }
 ferrume-audio = { path = "../ferrume-audio" }
 ferrume-ui = { path = "../ferrume-ui" }
+shlex = "2"
 
 [dev-dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }

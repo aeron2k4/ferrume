@@ -148,6 +148,110 @@ fn emit_hello_midlet() -> Vec<u8> {
 }
 
 #[test]
+fn manager_cli_round_trips_and_replays_a_launch() {
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("ferrume_session_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello world.class"), emit_hello_midlet()).unwrap();
+    let exe = env!("CARGO_BIN_EXE_ferrume-cli");
+    let mut child = Command::new(exe)
+        .arg("manager")
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            b"create 'hello world.class' HelloMIDlet
+start 1
+clone 1
+start 2
+pause 1
+list
+resume 1
+stop 2
+export 1 'my settings.json'
+import 'my settings.json'
+command 3
+quit\n",
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("1 Paused") && stdout.contains("2 Running"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("Hello World").count(), 3);
+    let command = stdout
+        .lines()
+        .find(|s| s.starts_with("ferrume-cli run "))
+        .unwrap();
+    let args = shlex::split(command).unwrap();
+    let replay = Command::new(exe)
+        .args(&args[1..])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(replay.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&replay.stdout).trim(),
+        "Hello World"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn manager_runs_independent_midlets_and_contains_start_failure() {
+    use ferrume_ui::manager::{InstanceConfig, Manager, State};
+    let dir = std::env::temp_dir().join(format!("ferrume_manager_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("HelloMIDlet.class"), emit_hello_midlet()).unwrap();
+    let path = dir.to_str().unwrap().to_owned();
+    let mut manager = Manager::default();
+    let first = manager
+        .create(InstanceConfig::new(path.clone(), None).unwrap())
+        .unwrap();
+    assert!(manager.pause(first).is_err());
+    manager.start(first).unwrap();
+    let second = manager.duplicate(first).unwrap();
+    manager.start(second).unwrap();
+    manager.pause(first).unwrap();
+    let bad = manager
+        .create(InstanceConfig::new(path, Some("Missing".into())).unwrap())
+        .unwrap();
+    assert!(manager.start(bad).is_err());
+    let states: Vec<_> = manager.list().map(|(_, _, s)| s.clone()).collect();
+    assert!(matches!(
+        states.as_slice(),
+        [State::Paused, State::Running, State::Failed(_)]
+    ));
+    manager.stop(second).unwrap();
+    manager.resume(first).unwrap();
+    manager.start(second).unwrap();
+    manager.pause(second).unwrap();
+    manager.stop(second).unwrap();
+    manager.stop(first).unwrap();
+    assert!(
+        manager
+            .list()
+            .take(2)
+            .all(|(_, _, state)| *state == State::Stopped)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn hello_world_midlet_runs_headless_and_prints_correct_log() {
     let dir = std::env::temp_dir().join("ferrume_cli_hello_midlet");
     std::fs::create_dir_all(&dir).unwrap();

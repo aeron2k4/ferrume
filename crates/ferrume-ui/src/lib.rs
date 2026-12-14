@@ -10,6 +10,7 @@ pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 mod device;
 mod gpu;
+pub mod manager;
 mod screenshot;
 mod window;
 
