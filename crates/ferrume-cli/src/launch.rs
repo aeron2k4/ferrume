@@ -83,6 +83,25 @@ mod tests {
     }
 
     #[test]
+    fn managed_settings_replay_as_a_standalone_command() {
+        for grants in [
+            "",
+            "--allow-http",
+            "--allow-socket",
+            "--allow-http --allow-socket",
+        ] {
+            let args = shlex::split(&format!("app.Main --width 176 --height 220 --resizable --heap-slots 8192 --no-audio {grants}")).unwrap();
+            let (config, window) = parse("Bob's game.jar", &args, Mode::Managed).unwrap();
+            assert!(window.is_none());
+            let copy = InstanceConfig::import(&config.export().unwrap()).unwrap();
+            let command = shlex::split(&copy.command().unwrap()).unwrap();
+            let (replay, window) = parse(&command[2], &command[3..], Mode::Standalone).unwrap();
+            assert!(window.unwrap().resizable);
+            assert_eq!(replay, config);
+        }
+    }
+
+    #[test]
     fn rejects_invalid_flags_and_values() {
         for flags in [
             "--width -1",

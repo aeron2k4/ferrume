@@ -116,8 +116,34 @@ impl InstanceConfig {
     /// Quote each argument for a POSIX shell.
     pub fn command(&self) -> Result<String, String> {
         self.validate()?;
-        let args = ["ferrume-cli", "run", self.path.as_str()];
-        shlex::try_join(args.into_iter().chain(self.class.as_deref())).map_err(|e| e.to_string())
+        let mut args = vec![
+            "ferrume-cli".to_owned(),
+            "run".to_owned(),
+            self.path.clone(),
+        ];
+        args.extend(self.class.iter().cloned());
+        if self.resizable {
+            args.extend(["--window".into(), "--resizable".into()]);
+        }
+        if self.width != default_width() {
+            args.extend(["--width".into(), self.width.to_string()]);
+        }
+        if self.height != default_height() {
+            args.extend(["--height".into(), self.height.to_string()]);
+        }
+        if self.heap_slots != default_heap() {
+            args.extend(["--heap-slots".into(), self.heap_slots.to_string()]);
+        }
+        if !self.audio {
+            args.push("--no-audio".into());
+        }
+        if self.allow_http {
+            args.push("--allow-http".into());
+        }
+        if self.allow_socket {
+            args.push("--allow-socket".into());
+        }
+        shlex::try_join(args.iter().map(String::as_str)).map_err(|e| e.to_string())
     }
 }
 

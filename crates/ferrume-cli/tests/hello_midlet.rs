@@ -159,7 +159,7 @@ fn manager_cli_round_trips_and_replays_a_launch() {
         .take()
         .unwrap()
         .write_all(
-            b"create 'hello world.class' HelloMIDlet
+            b"create 'hello world.class' HelloMIDlet --allow-http --width 176 --height 220 --heap-slots 8192 --no-audio
 start 1
 clone 1
 start 2
@@ -192,6 +192,7 @@ quit\n",
     assert!(stdout.contains("[1] cpu=0.00% heap="));
     assert!(stdout.contains("[2] cpu="));
     assert_eq!(stdout.matches(" slots gc=").count(), 2);
+    assert_eq!(stdout.matches("/8192 slots").count(), 2);
     assert_eq!(stdout.matches(" fps=0.00 frames=0").count(), 2);
     assert!(stdout.contains("[2] Hello World\n[1] Hello World\n[1] Hello World\n"));
     let command = stdout
@@ -199,6 +200,8 @@ quit\n",
         .find(|s| s.starts_with("ferrume-cli run "))
         .unwrap();
     let args = shlex::split(command).unwrap();
+    assert!(args.iter().any(|arg| arg == "--allow-http"));
+    assert!(!args.iter().any(|arg| arg == "--allow-socket"));
     let replay = Command::new(exe)
         .args(&args[1..])
         .current_dir(&dir)
