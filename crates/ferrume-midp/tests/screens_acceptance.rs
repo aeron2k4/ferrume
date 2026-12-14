@@ -79,6 +79,9 @@ fn java_commands_drive_form_list_editor_and_alert() {
         );
     };
     pump(&mut vm, &[], "form");
+    assert_eq!(ferrume_midp::runtime_stats(&vm).frames, 1);
+    pump(&mut vm, &[], "form");
+    assert_eq!(ferrume_midp::runtime_stats(&vm).frames, 1);
     let mut tap = EventQueue::new(2);
     tap.push(InputEvent::PointerPressed { x: 15, y: 32 })
         .unwrap();

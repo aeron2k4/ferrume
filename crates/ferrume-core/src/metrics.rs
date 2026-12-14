@@ -18,7 +18,7 @@ pub struct Metrics {
     pub stats: RuntimeStats,
     /// Percentage of one logical CPU used by the VM worker during this interval.
     pub cpu_percent: f64,
-    /// Successful Canvas paints per second during this interval.
+    /// Successful LCDUI paints per second during this interval.
     pub fps: f64,
 }
 

@@ -280,6 +280,7 @@ impl DisplayHandle {
         if vm.is_instance_of(&canvas, screen::SCREEN) {
             screen::paint(vm, &canvas, &mut target.borrow_mut())?;
             let mut state = self.0.borrow_mut();
+            state.paints = state.paints.wrapping_add(1);
             state.revision = state.revision.wrapping_add(1);
             return Ok(());
         }
