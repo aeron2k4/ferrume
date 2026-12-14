@@ -31,6 +31,31 @@ Phím mũi tên hoặc `2/4/6/8` di chuyển điểm vàng; chuột/chạm cũng
 được. Phím `*` chỉ vẽ lại ô màu dưới cùng, kiểm tra pixel ngoài clip giữ nguyên.
 Xem [hướng dẫn mẫu](samples/canvas/README.md) để chạy headless và kiểm chứng GPU.
 
+## Quản lý nhiều MIDlet
+
+Sau khi build mẫu Canvas, chạy `cargo run -p ferrume-cli -- manager`. Manager
+chạy các MIDlet ở chế độ headless. Nhập mỗi lệnh trên một dòng, dùng dấu nháy
+cho đường dẫn chứa khoảng trắng.
+
+```text
+create target/canvas-sample/CanvasDemo.jar
+start 1
+clone 1
+start 2
+pause 1
+list
+resume 1
+stop 2
+export 1 demo.json
+import demo.json
+command 3
+quit
+```
+
+`clone` sao chép cấu hình vào một máy mới đang dừng. `export` lưu cấu hình JSON
+có phiên bản. `command` in lệnh chạy độc lập dùng được trong shell POSIX. Mỗi máy
+có VM, heap và luồng hệ điều hành riêng. `quit` hoặc EOF dừng tất cả máy.
+
 ## MIDP audio
 
 `ferrume-audio::AudioMixer` owns bounded command queue, MIDI/WAV decode and mixing.
