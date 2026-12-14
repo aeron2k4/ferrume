@@ -317,8 +317,10 @@ impl ApplicationHandler for WindowApp<'_, '_> {
                 } else {
                     let source = Some(event.physical_key);
                     let input = match event.state {
-                        ElementState::Pressed => key_code(&event.logical_key)
-                            .and_then(|code| self.keys.press(source, code)),
+                        ElementState::Pressed => {
+                            key_code(&event.logical_key, self.display.accepts_text(self.vm))
+                                .and_then(|code| self.keys.press(source, code))
+                        }
                         ElementState::Released => self.keys.release(source),
                     };
                     if let Some(input) = input {
@@ -376,21 +378,23 @@ impl ApplicationHandler for WindowApp<'_, '_> {
     }
 }
 
-fn key_code(key: &Key) -> Option<i32> {
+fn key_code(key: &Key, editing: bool) -> Option<i32> {
     match key {
         Key::Named(NamedKey::ArrowUp) => Some(-1),
         Key::Named(NamedKey::ArrowDown) => Some(-2),
         Key::Named(NamedKey::ArrowLeft) => Some(-3),
         Key::Named(NamedKey::ArrowRight) => Some(-4),
+        Key::Named(NamedKey::Space) if editing => Some(32),
         Key::Named(NamedKey::Enter | NamedKey::Space) => Some(-5),
         Key::Named(NamedKey::F1) => Some(-6),
         Key::Named(NamedKey::F2) => Some(-7),
         Key::Named(NamedKey::Backspace) => Some(-8),
         Key::Named(NamedKey::Escape) => Some(-9),
-        Key::Character(text) if text.len() == 1 => {
-            let byte = text.as_bytes()[0];
-            (byte.is_ascii_digit() || byte == b'*' || byte == b'#').then_some(i32::from(byte))
-        }
+        Key::Character(text) if text.chars().count() == 1 => text
+            .chars()
+            .next()
+            .filter(|c| editing || c.is_ascii_digit() || matches!(c, '*' | '#'))
+            .map(|c| c as i32),
         _ => None,
     }
 }
@@ -403,7 +407,7 @@ mod tests {
     fn virtual_and_physical_fire_share_one_press_until_last_release() {
         let mut keys = Keys::default();
         let enter = Some(PhysicalKey::Code(winit::keyboard::KeyCode::Enter));
-        let code = key_code(&Key::Named(NamedKey::Enter)).unwrap();
+        let code = key_code(&Key::Named(NamedKey::Enter), false).unwrap();
         assert_eq!(keys.press(None, -5), Some(InputEvent::KeyPressed(-5)));
         assert_eq!(keys.press(enter, code), None);
         assert_eq!(keys.press(enter, code), Some(InputEvent::KeyRepeated(-5)));
@@ -431,7 +435,10 @@ mod tests {
             viewport.pointer(PhysicalPosition::new(1200.0, -10.0), (240, 320), true),
             Some((239, 0))
         );
-        assert_eq!(key_code(&Key::Named(NamedKey::ArrowUp)), Some(-1));
-        assert_eq!(key_code(&Key::Character("5".into())), Some(53));
+        assert_eq!(key_code(&Key::Named(NamedKey::ArrowUp), false), Some(-1));
+        assert_eq!(key_code(&Key::Character("5".into()), false), Some(53));
+        assert_eq!(key_code(&Key::Character("é".into()), true), Some(233));
+        assert_eq!(key_code(&Key::Named(NamedKey::Space), true), Some(32));
+        assert_eq!(key_code(&Key::Named(NamedKey::Space), false), Some(-5));
     }
 }

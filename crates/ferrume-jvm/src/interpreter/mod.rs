@@ -788,6 +788,29 @@ impl<'a> Vm<'a> {
         &self.statics
     }
 
+    /// Initialize a declared reference constant supplied by a native class library.
+    /// Static fields participate in the VM's normal garbage collection roots.
+    pub fn init_static_reference(
+        &mut self,
+        class: &str,
+        name: &str,
+        value: Value,
+    ) -> Result<(), InterpError> {
+        self.ensure_class(class)?;
+        if let Some(slot @ Value::Null) = self
+            .statics
+            .get_mut(class)
+            .and_then(|fields| fields.get_mut(name))
+            && matches!(value, Value::Reference(_))
+        {
+            *slot = value;
+            return Ok(());
+        }
+        Err(InterpError::TypeMismatch {
+            message: format!("cannot initialize {class}.{name}"),
+        })
+    }
+
     /// Monitor table (khóa → số reentrant).
     #[must_use]
     pub fn monitors(&self) -> &BTreeMap<MonitorKey, usize> {
