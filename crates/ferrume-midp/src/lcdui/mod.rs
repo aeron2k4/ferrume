@@ -19,7 +19,7 @@ use ferrume_jvm::interpreter::{ArrayKind, HeapEntry, InterpError, NativeFn, ObjR
 pub(crate) const FONT: &str = "javax/microedition/lcdui/Font";
 pub(crate) const IMAGE: &str = "javax/microedition/lcdui/Image";
 pub(crate) const GRAPHICS: &str = "javax/microedition/lcdui/Graphics";
-pub use display::DisplayHandle;
+pub use display::{DeviceProfile, DisplayHandle};
 
 type NativeResult = Result<Value, InterpError>;
 type Binding = (&'static str, &'static str, NativeFn, u16);

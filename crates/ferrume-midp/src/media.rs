@@ -152,6 +152,12 @@ fn create_player(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 }
 
 fn player_start(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    if vm
+        .native_state::<crate::lcdui::DeviceProfile>()
+        .is_some_and(|profile| !profile.audio)
+    {
+        return Ok(Value::Null);
+    }
     let player = args
         .first()
         .ok_or_else(|| malformed("Player.start missing receiver"))?;
