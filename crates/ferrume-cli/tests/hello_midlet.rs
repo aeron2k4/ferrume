@@ -173,6 +173,8 @@ clone 1
 start 2
 pause 1
 list
+metrics 1
+metrics 2
 resume 1
 stop 2
 logs 2
@@ -195,6 +197,10 @@ quit\n",
         "{stdout}"
     );
     assert_eq!(stdout.matches("Hello World").count(), 3);
+    assert!(stdout.contains("[1] cpu=0.00% heap="));
+    assert!(stdout.contains("[2] cpu="));
+    assert_eq!(stdout.matches(" slots gc=").count(), 2);
+    assert_eq!(stdout.matches(" fps=0.00 frames=0").count(), 2);
     assert!(stdout.contains("[2] Hello World\n[1] Hello World\n[1] Hello World\n"));
     let command = stdout
         .lines()
