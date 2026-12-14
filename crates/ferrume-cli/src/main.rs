@@ -46,11 +46,13 @@ fn run() -> Result<(), String> {
             let path = args.get(2).ok_or_else(|| usage(prog))?;
             let mut class = None;
             let mut window = false;
+            let mut resizable = false;
             let mut frame_limit = None;
             let mut options = args[3..].iter();
             while let Some(option) = options.next() {
                 match option.as_str() {
                     "--window" => window = true,
+                    "--resizable" => resizable = true,
                     "--frames" => {
                         let count = options
                             .next()
@@ -67,11 +69,15 @@ fn run() -> Result<(), String> {
                     value => return Err(format!("unknown run option '{value}'\n{}", usage(prog))),
                 }
             }
+            if resizable && !window {
+                return Err("--resizable requires --window".into());
+            }
             if frame_limit.is_some() && !window {
                 return Err("--frames requires --window".into());
             }
             let options = window.then(|| ferrume_ui::WindowOptions {
                 frame_limit,
+                resizable,
                 ..Default::default()
             });
             run_command(path, class, options)
@@ -86,7 +92,7 @@ fn run() -> Result<(), String> {
 
 fn usage(prog: &str) -> String {
     format!(
-        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window] [--frames N]   chạy MIDlet (mặc định headless)\n  {prog} help"
+        "Usage:\n  {prog} classfile <FILE.class>   đọc + in cấu trúc class file\n  {prog} run <JAR|JAD|DIR|CLASS> [midlet-class] [--window [--resizable] [--frames N]]   chạy MIDlet (mặc định headless)\n  {prog} help"
     )
 }
 
