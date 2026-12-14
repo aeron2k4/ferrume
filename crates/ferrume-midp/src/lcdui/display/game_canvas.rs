@@ -149,6 +149,7 @@ fn flush(vm: &mut Vm<'_>, a: &[Value]) -> NativeResult {
         let c = payload::<Handle>(vm, &a[0])?;
         g.draw_image(&mut s.framebuffer.borrow_mut(), &c.image.borrow(), 0, 0, 0)
             .map_err(|e| gfx_error(vm, e))?;
+        s.paints = s.paints.wrapping_add(1);
         s.revision = s.revision.wrapping_add(1);
     }
     Ok(Value::Null)
@@ -194,6 +195,7 @@ mod tests {
             ],
         )
         .unwrap();
+        assert_eq!(crate::runtime_stats(&vm).frames, 1);
         assert_eq!(display.framebuffer().pixel(1, 1), Some(0xff000000));
         assert_eq!(display.framebuffer().pixel(3, 1), Some(0xffffffff));
     }
