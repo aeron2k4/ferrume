@@ -20,6 +20,7 @@ struct DisplayState {
     painting: bool,
     dispatching: bool,
     revision: u64,
+    paints: u64,
 }
 
 /// One MIDlet display per VM. The host pumps callbacks on the VM's event thread.
@@ -60,6 +61,10 @@ impl DisplayHandle {
     #[must_use]
     pub fn revision(&self) -> u64 {
         self.0.borrow().revision
+    }
+
+    pub(crate) fn paint_count(&self) -> u64 {
+        self.0.borrow().paints
     }
 
     /// Resize the logical display. Notify the current Canvas on the next pump.
@@ -213,6 +218,9 @@ impl DisplayHandle {
         data.borrow_mut().active = false;
         let mut state = self.0.borrow_mut();
         state.painting = false;
+        if result.is_ok() {
+            state.paints = state.paints.wrapping_add(1);
+        }
         state.revision = state.revision.wrapping_add(1);
         result.map(|_| ())
     }
@@ -381,6 +389,7 @@ pub(super) fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
         painting: false,
         dispatching: false,
         revision: 0,
+        paints: 0,
     }))));
     Ok(())
 }

@@ -9,6 +9,21 @@ use ferrume_jvm::interpreter::{InvokeKindKind, Value, Vm};
 
 pub mod lcdui;
 
+/// Snapshot one VM without copying pixels or initializing a display.
+#[must_use]
+pub fn runtime_stats(vm: &Vm<'_>) -> ferrume_core::RuntimeStats {
+    let heap = vm.heap();
+    ferrume_core::RuntimeStats {
+        heap_live: heap.live(),
+        heap_capacity: heap.capacity(),
+        gc_count: heap.gc_count(),
+        swept_total: heap.swept_total(),
+        frames: vm
+            .native_state::<lcdui::DisplayHandle>()
+            .map_or(0, lcdui::DisplayHandle::paint_count),
+    }
+}
+
 /// MIDlet metadata merged from JAR manifest and optional JAD properties.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MidletDescriptor {

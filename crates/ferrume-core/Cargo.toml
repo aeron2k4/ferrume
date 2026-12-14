@@ -3,5 +3,8 @@ name = "ferrume-core"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+cpu-time = "1"
+
 [lints]
 workspace = true

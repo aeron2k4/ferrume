@@ -173,6 +173,11 @@ fn native_throwable_to_string(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 }
 fn native_throwable_print_stack_trace(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let text = native_throwable_to_string(vm, args)?;
-    eprintln!("{}", string_value(vm, &text).unwrap_or_default());
+    let message = string_value(vm, &text).unwrap_or_default();
+    if let Some(log) = vm.native_state::<ferrume_core::InstanceLog>() {
+        log.append(format!("{message}\n").as_bytes());
+    } else {
+        eprintln!("{message}");
+    }
     Ok(Value::Null)
 }
