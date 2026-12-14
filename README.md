@@ -1,7 +1,7 @@
 # FerruME
 
 Cargo workspace của FerruME: JVM/classlib CLDC 1.1, lifecycle MIDlet, LCDUI
-Canvas cơ bản và phát MIDI/WAV nền. Hiển thị desktop dùng `winit` + `wgpu`;
+Canvas, màn hình cấp cao và phát MIDI/WAV nền. Hiển thị desktop dùng `winit` + `wgpu`;
 MIDP APIs còn lại tiếp tục được bổ sung.
 
 ## Các crate
@@ -10,13 +10,36 @@ MIDP APIs còn lại tiếp tục được bổ sung.
 |---|---|---|
 | `ferrume-core` | nền tảng dùng chung | — |
 | `ferrume-jvm` | khung JVM | `audio`, `core` |
-| `ferrume-midp` | lifecycle MIDlet, LCDUI Canvas và audio | `audio`, `jvm`, `core`, `gfx` |
+| `ferrume-midp` | lifecycle MIDlet, LCDUI Canvas, Screen và audio | `audio`, `jvm`, `core`, `gfx` |
 | `ferrume-gfx` | khung đồ hoạ | `core` |
 | `ferrume-audio` | MIDI/WAV mixer nền + đầu ra âm thanh | `core` |
 | `ferrume-ui` | khung UI | `core`, `jvm`, `midp`, `gfx`, `audio` |
 | `ferrume-cli` | CLI (binary) | tất cả crate trên |
 
 Không có phụ thuộc vòng. `ferrume-jvm` không kéo `ferrume-ui`.
+
+## Chạy MIDlet giao diện cấp cao
+
+Mẫu [ScreensDemo.java](samples/screens/ScreensDemo.java) dùng `CommandListener`
+để chuyển giữa Form, List, TextBox và Alert. Cần JDK có `javac --release 8`.
+
+```sh
+CARGO_BUILD_JOBS=2 cargo run -p ferrume-midp --example build_canvas_sample -- --screens
+CARGO_BUILD_JOBS=2 cargo run -p ferrume-cli -- run target/screens-sample/ScreensDemo.jar --window
+CARGO_BUILD_JOBS=2 cargo test -p ferrume-midp --test screens_acceptance
+```
+
+1. Nhập tên vào TextField. Dùng ↑/↓ để chuyển dòng, ←/→ để đổi màu
+   trong ChoiceGroup, chỉnh Gauge hoặc đổi ngày trong DateField.
+2. Nhấn F1 (Next). Dùng ↑/↓ và Enter hoặc nhấn chuột để chọn lời chào.
+3. Sửa nội dung trong TextBox. Backspace xóa ký tự cuối. Nhấn F1 (Save)
+   để mở Alert hoặc F2 (Back) để quay lại List.
+4. Nhấn Enter hoặc chạm vào Alert để quay lại Form. Mẫu dùng `Alert.FOREVER`.
+   Với thời hạn dương, Alert dùng đồng hồ ảo của VM.
+
+Giao diện hiển thị hai lệnh ưu tiên cao nhất. Trình nhập sửa ở cuối chuỗi.
+DateField dùng UTC. Test biên dịch JAR thật, gửi sự kiện và kiểm tra framebuffer
+cùng trạng thái đối tượng Java mà không cần cửa sổ.
 
 ## Chạy Canvas mẫu
 
