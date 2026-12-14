@@ -10,6 +10,53 @@ const DISPLAY: &str = "javax/microedition/lcdui/Display";
 const DISPLAYABLE: &str = "javax/microedition/lcdui/Displayable";
 const CANVAS: &str = "javax/microedition/lcdui/Canvas";
 
+/// Host-selected device capabilities. Key order is up, down, left, right, fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceProfile {
+    pub width: i32,
+    pub height: i32,
+    pub resizable: bool,
+    pub keys: [i32; 5],
+    pub heap_slots: usize,
+    pub audio: bool,
+}
+
+impl DeviceProfile {
+    pub const FIXED: Self = Self {
+        width: 240,
+        height: 320,
+        resizable: false,
+        keys: [-1, -2, -3, -4, -5],
+        heap_slots: 1_000_000,
+        audio: true,
+    };
+    pub const RESIZABLE: Self = Self {
+        resizable: true,
+        ..Self::FIXED
+    };
+
+    /// Apply before starting the MIDlet. Device keys must be distinct negative codes.
+    pub fn install(self, vm: &mut Vm<'_>) -> Result<DisplayHandle, InterpError> {
+        if self.heap_slots == 0
+            || self.keys.iter().enumerate().any(|(i, key)| {
+                *key >= 0 || (-9..=-6).contains(key) || self.keys[..i].contains(key)
+            })
+        {
+            return Err(illegal(vm));
+        }
+        let handle = DisplayHandle::install(vm, self.width, self.height)?;
+        vm.set_heap_capacity(self.heap_slots);
+        vm.set_native_state(self);
+        Ok(handle)
+    }
+}
+
+fn profile(vm: &Vm<'_>) -> DeviceProfile {
+    vm.native_state::<DeviceProfile>()
+        .copied()
+        .unwrap_or(DeviceProfile::FIXED)
+}
+
 struct DisplayState {
     display: Value,
     current: Value,
@@ -101,8 +148,15 @@ impl DisplayHandle {
                 break;
             };
             let current = self.0.borrow().current.clone();
-            if current != Value::Null {
+            if current != Value::Null || matches!(event, InputEvent::Resize { .. }) {
                 let (name, args) = match event {
+                    InputEvent::Resize { width, height } => {
+                        if profile(vm).resizable && width > 0 && height > 0 {
+                            self.resize(vm, width, height)?;
+                            self.transition(vm)?;
+                        }
+                        continue;
+                    }
                     InputEvent::KeyPressed(key) => ("keyPressed", vec![Value::Int(key)]),
                     InputEvent::KeyRepeated(key) => ("keyRepeated", vec![Value::Int(key)]),
                     InputEvent::KeyReleased(key) => ("keyReleased", vec![Value::Int(key)]),
@@ -378,7 +432,8 @@ pub(super) fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
             ("setFullScreenMode", "(Z)V", noop, ACC_PUBLIC),
         ],
     );
-    let framebuffer = Image::new(240, 320).map_err(|e| gfx_error(vm, e))?;
+    let device = profile(vm);
+    let framebuffer = Image::new(device.width, device.height).map_err(|e| gfx_error(vm, e))?;
     vm.set_native_state(DisplayHandle(Rc::new(RefCell::new(DisplayState {
         display: Value::Null,
         current: Value::Null,
@@ -547,14 +602,17 @@ fn service_repaints(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     Ok(Value::Null)
 }
 
-fn valid_key(key: i32) -> bool {
-    matches!(key, -9..=-1 | 35 | 42 | 48..=57)
+fn standard_key(vm: &mut Vm<'_>, key: i32) -> Result<i32, InterpError> {
+    if let Some(index) = profile(vm).keys.iter().position(|&code| code == key) {
+        Ok(-1 - index as i32)
+    } else if matches!(key, -9..=-6 | 35 | 42 | 48..=57) {
+        Ok(key)
+    } else {
+        Err(illegal(vm))
+    }
 }
 fn game_action(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    let key = int(args, 1)?;
-    if !valid_key(key) {
-        return Err(illegal(vm));
-    }
+    let key = standard_key(vm, int(args, 1)?)?;
     Ok(Value::Int(match key {
         -1 | 50 => 1,
         -2 | 56 => 6,
@@ -570,11 +628,11 @@ fn game_action(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
 }
 fn key_code(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     Ok(Value::Int(match int(args, 1)? {
-        1 => -1,
-        6 => -2,
-        2 => -3,
-        5 => -4,
-        8 => -5,
+        1 => profile(vm).keys[0],
+        6 => profile(vm).keys[1],
+        2 => profile(vm).keys[2],
+        5 => profile(vm).keys[3],
+        8 => profile(vm).keys[4],
         9 => 49,
         10 => 51,
         11 => 55,
@@ -583,10 +641,7 @@ fn key_code(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     }))
 }
 fn key_name(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
-    let key = int(args, 1)?;
-    if !valid_key(key) {
-        return Err(illegal(vm));
-    }
+    let key = standard_key(vm, int(args, 1)?)?;
     let name = match key {
         -1 => "Up".into(),
         -2 => "Down".into(),

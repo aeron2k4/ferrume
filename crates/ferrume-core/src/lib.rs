@@ -16,6 +16,8 @@ pub use metrics::{Metrics, MetricsSampler, RuntimeStats};
 /// Input delivered in FIFO order by the host to the MIDP event thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputEvent {
+    /// Logical pixel dimensions for a resizable device.
+    Resize { width: i32, height: i32 },
     /// MIDP key code, including negative implementation-defined device keys.
     KeyPressed(i32),
     /// A repeated press of a held key.

@@ -5,7 +5,7 @@ use ferrume_core::{EventQueue, InputEvent};
 use ferrume_gfx::Image;
 use ferrume_jvm::classloader::{AppJar, ClassLoader};
 use ferrume_jvm::interpreter::{HeapEntry, Value, Vm};
-use ferrume_midp::lcdui::DisplayHandle;
+use ferrume_midp::lcdui::DeviceProfile;
 use ferrume_midp::{MidletDescriptor, MidletManager};
 
 #[path = "../../../samples/canvas/build.rs"]
@@ -54,9 +54,9 @@ fn real_canvas_jar_draws_shapes_text_images_and_receives_clipped_input() {
     let mut loader = ClassLoader::with_bundled_system_lib();
     loader.set_application_jar_source(jar);
     let mut vm = Vm::new(&mut loader);
+    let display = DeviceProfile::RESIZABLE.install(&mut vm).unwrap();
     let mut manager = MidletManager::new(descriptor);
     manager.start(&mut vm).unwrap();
-    let display = DisplayHandle::from_vm(&vm).unwrap();
     let mut events = EventQueue::new(32);
     display.pump(&mut vm, &mut events).unwrap();
     let canvas = field(&vm, manager.instance().unwrap(), "canvas");
@@ -122,6 +122,20 @@ fn real_canvas_jar_draws_shapes_text_images_and_receives_clipped_input() {
             assert_eq!(clipped.pixel(x, y), Some(0xffff44cc));
         }
     }
+    let paints = field(&vm, &canvas, "paints").as_int().unwrap();
+    events
+        .push(InputEvent::Resize {
+            width: 360,
+            height: 400,
+        })
+        .unwrap();
+    assert_eq!(display.size(), (240, 320));
+    display.pump(&mut vm, &mut events).unwrap();
+    assert_eq!(field(&vm, &canvas, "resizedWidth"), Value::Int(360));
+    assert_eq!(field(&vm, &canvas, "resizedHeight"), Value::Int(400));
+    assert_eq!(field(&vm, &canvas, "paintsAtResize"), Value::Int(paints));
+    assert_eq!(field(&vm, &canvas, "paints"), Value::Int(paints + 1));
+    assert_eq!(display.framebuffer().pixel(359, 399), Some(0xff101820));
     manager.destroy(&mut vm, true).unwrap();
     // Replace the VM's retained diagnostic frame, which still has destroyApp's `this`.
     vm.run_code("java/lang/Object", vec![0xb1], vec![], 0)

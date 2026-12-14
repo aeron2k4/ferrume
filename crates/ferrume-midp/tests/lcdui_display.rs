@@ -333,6 +333,63 @@ fn deferred_screen_switches_notify_size_show_hide_and_deliver_fifo_input() {
 }
 
 #[test]
+fn profile_controls_queued_resize_and_device_keys() {
+    use ferrume_midp::lcdui::DeviceProfile;
+    let mut loader = ClassLoader::with_bundled_system_lib();
+    let mut vm = Vm::new(&mut loader);
+    let (handle, display, probe) = install(&mut vm);
+    let canvas = vm.new_object("TestCanvas").unwrap();
+    select(&mut vm, &display, &canvas);
+    let mut queue = EventQueue::new(4);
+    let resize = InputEvent::Resize {
+        width: 32,
+        height: 18,
+    };
+    queue.push(resize).unwrap();
+    handle.pump(&mut vm, &mut queue).unwrap();
+    assert_eq!(handle.size(), (24, 24));
+    DeviceProfile {
+        width: 24,
+        height: 24,
+        heap_slots: 4096,
+        keys: [-11, -12, -13, -14, -15],
+        ..DeviceProfile::RESIZABLE
+    }
+    .install(&mut vm)
+    .unwrap();
+    assert_eq!(vm.heap_capacity(), 4096);
+    assert_eq!(
+        call(
+            &mut vm,
+            CANVAS,
+            &canvas,
+            "getGameAction",
+            "(I)I",
+            ints(&[-15])
+        )
+        .unwrap(),
+        Value::Int(8)
+    );
+    probe.borrow_mut().log.clear();
+    for event in [
+        InputEvent::KeyPressed(-15),
+        resize,
+        resize,
+        InputEvent::KeyPressed(-11),
+    ] {
+        queue.push(event).unwrap();
+    }
+    assert_eq!(handle.size(), (24, 24));
+    handle.pump(&mut vm, &mut queue).unwrap();
+    assert_eq!(
+        probe.borrow().log,
+        ["pressed:-15", "size:32x18", "pressed:-11", "paint"]
+    );
+    assert_eq!(handle.size(), (32, 18));
+    assert_eq!(handle.framebuffer().pixels().len(), 32 * 18);
+}
+
+#[test]
 fn synchronous_repaint_preserves_system_clip_and_serial_runs_after_paint() {
     let mut loader = ClassLoader::with_bundled_system_lib();
     let mut vm = Vm::new(&mut loader);

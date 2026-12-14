@@ -34,6 +34,10 @@ public final class CanvasDemo extends MIDlet {
         private final Image tile;
         private boolean clipOnly;
         public int paints;
+        public int resizedWidth;
+        public int resizedHeight;
+        public int paintsAtResize;
+
         public int serialPaints;
         public int lastKey;
         public int repeats;
@@ -51,6 +55,12 @@ public final class CanvasDemo extends MIDlet {
             graphics.fillRect(0, 0, 20, 20);
             graphics.setColor(0xffffff);
             graphics.drawLine(0, 0, 19, 19);
+        }
+
+        protected void sizeChanged(int width, int height) {
+            resizedWidth = width;
+            resizedHeight = height;
+            paintsAtResize = paints;
         }
 
         protected void paint(Graphics graphics) {
