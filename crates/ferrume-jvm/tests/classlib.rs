@@ -51,6 +51,22 @@ fn int_of(v: Value) -> i32 {
     v.as_int().unwrap()
 }
 
+#[test]
+fn console_and_stack_trace_are_routed_to_the_vm_log() {
+    with_vm(|vm| {
+        let log = ferrume_core::InstanceLog::new("test");
+        vm.set_native_state(log.clone());
+        let class = "java/io/PrintStream";
+        let stream = new_instance(vm, class, "(Ljava/io/OutputStream;)V", vec![Value::Null]);
+        call(vm, class, "write", "(I)V", &stream, vec![Value::Int(65)]);
+        call(vm, class, "println", "(I)V", &stream, vec![Value::Int(7)]);
+        let class = "java/lang/Throwable";
+        let error = new_instance(vm, class, "()V", vec![]);
+        call(vm, class, "printStackTrace", "()V", &error, vec![]);
+        assert_eq!(log.snapshot(), "A7\njava.lang.Throwable\n");
+    });
+}
+
 // ---------------------------------------------------------------------------
 // signatures
 // ---------------------------------------------------------------------------

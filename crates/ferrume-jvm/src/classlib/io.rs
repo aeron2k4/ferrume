@@ -6,7 +6,7 @@
 //! reads big-endian values (CLDC data-stream format) and modified UTF-8
 //! (`readUTF`); `DataOutputStream` writes them. `PrintStream` (`java.lang
 //! .System.out`/`err`) writes to an inner `OutputStream` when present,
-//! otherwise to process stdout. CLDC `java.io` failures are Java
+//! otherwise to the VM's optional `InstanceLog` or process stdout. CLDC `java.io` failures are Java
 //! `IOException` subclasses, never `InterpError`. No scheduler. GC mark-sweep
 //! (#8) chạy ở điểm an toàn; hết heap ném `java/lang/OutOfMemoryError`.
 
@@ -1807,7 +1807,7 @@ fn print_stream_write(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     if !matches!(output, Value::Null) {
         invoke_write(vm, &output, byte)?;
     } else {
-        write_stdout_bytes(&[(byte & 0xff) as u8]);
+        write_stdout_bytes(vm, &[(byte & 0xff) as u8]);
     }
     Ok(Value::Null)
 }
@@ -1923,12 +1923,16 @@ fn print_stream_write_str(vm: &mut Vm<'_>, this: &Value, text: &str) -> NativeRe
             let _ = invoke_write(vm, &output, i32::from(*byte));
         }
     } else {
-        write_stdout_bytes(text.as_bytes());
+        write_stdout_bytes(vm, text.as_bytes());
     }
     Ok(Value::Null)
 }
 
-fn write_stdout_bytes(bytes: &[u8]) {
+fn write_stdout_bytes(vm: &Vm<'_>, bytes: &[u8]) {
+    if let Some(log) = vm.native_state::<ferrume_core::InstanceLog>() {
+        log.append(bytes);
+        return;
+    }
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(bytes);
     let _ = out.flush();
