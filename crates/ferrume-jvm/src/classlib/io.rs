@@ -179,6 +179,7 @@ fn emit_data_input_stream() -> Vec<u8> {
         &[field_spec("in", INPUT_STREAM)],
         &[
             native("<init>", "(Ljava/io/InputStream;)V", ACC_PUBLIC),
+            native("close", "()V", ACC_PUBLIC),
             native(
                 "readBoolean",
                 "()Z",
@@ -480,6 +481,7 @@ pub(crate) fn register(vm: &mut Vm<'_>) {
         data_input_stream_init,
     );
     vm.register_native(DATA_INPUT_STREAM, "read", "()I", data_input_stream_read);
+    vm.register_native(DATA_INPUT_STREAM, "close", "()V", data_input_stream_close);
     vm.register_native(
         DATA_INPUT_STREAM,
         "readBoolean",
@@ -1062,6 +1064,19 @@ fn data_input_stream_init(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
     let input = reference_arg(args, 1)?;
     set_field(vm, &this, "in", input);
     Ok(Value::Null)
+}
+
+fn data_input_stream_close(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {
+    let input = field(vm, &receiver(args)?, "in");
+    let class = class_of(vm, &input);
+    vm.invoke_virtual(
+        &class,
+        "close",
+        "()V",
+        input,
+        vec![],
+        InvokeKindKind::Virtual,
+    )
 }
 
 fn data_input_stream_read(vm: &mut Vm<'_>, args: &[Value]) -> NativeResult {

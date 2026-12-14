@@ -130,8 +130,8 @@ fn socket_requires_its_own_grant_and_supports_half_close() {
     let input = call(
         class,
         &socket,
-        "openInputStream",
-        "()Ljava/io/InputStream;",
+        "openDataInputStream",
+        "()Ljava/io/DataInputStream;",
         vec![],
     );
     call(class, &socket, "close", "()V", vec![]);
@@ -154,6 +154,18 @@ fn socket_requires_its_own_grant_and_supports_half_close() {
             Value::Int(expected)
         );
     }
+    call("java/io/DataInputStream", &input, "close", "()V", vec![]);
+    assert!(matches!(
+        vm.invoke_virtual(
+            "java/io/DataInputStream",
+            "read",
+            "()I",
+            input,
+            vec![],
+            InvokeKindKind::Virtual
+        ),
+        Err(ferrume_jvm::interpreter::InterpError::Java(_))
+    ));
 }
 
 #[test]
