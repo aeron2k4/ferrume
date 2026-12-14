@@ -1,4 +1,5 @@
 use super::*;
+mod sprite;
 mod tiles;
 use ferrume_jvm::interpreter::InvokeKindKind;
 
@@ -9,6 +10,7 @@ const P: u16 = ACC_PUBLIC;
 
 pub(super) fn register(vm: &mut Vm<'_>) {
     tiles::register(vm);
+    sprite::register(vm);
     register_type(
         vm,
         LAYER,
