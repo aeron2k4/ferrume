@@ -3,6 +3,7 @@
 
 mod display;
 mod font;
+mod game;
 mod graphics;
 mod image;
 
@@ -45,6 +46,7 @@ pub fn register(vm: &mut Vm<'_>) -> Result<(), InterpError> {
     font::register(vm);
     image::register(vm);
     graphics::register(vm);
+    game::register(vm);
     let default_font = font::new_font(vm, Font::default())?;
     vm.retain_external_root(&default_font);
     vm.set_native_state(RasterState { default_font });
